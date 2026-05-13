@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use CompositeDistill, please cite the associated paper."
+title: "Component-Wise Composite Likelihood Distillation for Censored Time-to-Event Data"
+authors:
+  - family-names: Deng
+    given-names: Feiyang
+  - family-names: Luo
+    given-names: Lingfeng
+  - family-names: Zhou
+    given-names: Jiayu
+  - family-names: He
+    given-names: Kevin
+version: 0.0.0
+date-released: 2026-01-01

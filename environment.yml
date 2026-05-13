@@ -1,0 +1,17 @@
+name: compositedistill
+channels:
+  - conda-forge
+  - pytorch
+dependencies:
+  - python=3.9
+  - numpy
+  - pandas
+  - scikit-learn
+  - scikit-survival
+  - optuna
+  - pytorch
+  - pip
+  - pip:
+      - sklearn-pandas
+      - -e .[dev]
+
