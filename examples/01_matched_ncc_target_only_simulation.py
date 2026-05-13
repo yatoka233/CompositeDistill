@@ -1,4 +1,10 @@
-"""Target-only matched NCC training smoke example."""
+"""Target-only matched NCC training smoke example.
+
+This extends the NCC baseline by requiring controls to match each case on the
+simulated matching variables. It mirrors the paper's matched NCC setting but
+does not use teacher information. The printed metrics include stratified
+versions because matched evaluation should respect the matching structure.
+"""
 
 from compositedistill.base_objectives import MatchedNCCObjective
 from compositedistill.simulation.matched_ncc_data import simulate_matched_ncc_survival_data
@@ -10,6 +16,8 @@ def main() -> None:
     data = simulate_matched_ncc_survival_data(400, seed=2026)
     feature_columns = [c for c in data.columns if c.startswith("X")]
 
+    # MatchedNCCObjective builds each component from a case and controls that
+    # are both at risk and in the same exact matching stratum.
     trainer = StudentTrainer(
         base_objective=MatchedNCCObjective(n_controls=8, match_columns=match_columns),
         transfer_method=None,
@@ -29,6 +37,7 @@ def main() -> None:
         data[feature_columns].to_numpy(),
         data["event"].to_numpy(),
         data["duration"].to_numpy(),
+        # Passing the same matching matrix activates stratified metrics.
         strata=data[match_columns].to_numpy(),
     )
 

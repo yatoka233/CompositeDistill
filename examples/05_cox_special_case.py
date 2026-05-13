@@ -1,4 +1,10 @@
-"""Cox / DeepSurv special-case distillation smoke example."""
+"""Cox / DeepSurv special-case distillation smoke example.
+
+The paper's component view includes the ordinary Cox partial likelihood as the
+full-risk-set special case. This example is included for orientation and
+comparison: it uses a Cox base objective and CoxKL transfer instead of sampled
+NCC or matched NCC components.
+"""
 
 from compositedistill.base_objectives import CoxObjective
 from compositedistill.simulation import simulate_ncc_survival_data, simulated_teacher_risk_score
@@ -12,6 +18,8 @@ def main() -> None:
     X = data[feature_columns].to_numpy()
     teacher_score = simulated_teacher_risk_score(X)
 
+    # CoxObjective uses the full sorted risk-set representation rather than
+    # sampled case-control strata.
     trainer = StudentTrainer(base_objective=CoxObjective(), transfer_method=CoxKL(eta=1.0))
     history = trainer.fit(
         X,

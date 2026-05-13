@@ -1,4 +1,10 @@
-"""Matched NCC teacher-student workflow with validation-based eta selection."""
+"""Matched NCC teacher-student workflow with validation-based eta selection.
+
+This is the most complete public example. It simulates separate source and
+target cohorts, trains a source teacher, evaluates that teacher on target rows,
+selects the ComponentKL weight eta on target validation data, refits the final
+student, and reports held-out test metrics.
+"""
 
 from compositedistill.base_objectives import MatchedNCCObjective
 from compositedistill.simulation import simulate_matched_ncc_survival_data
@@ -16,6 +22,8 @@ def main() -> None:
     target = simulate_matched_ncc_survival_data(300, seed=2026)
 
     objective = MatchedNCCObjective(n_controls=6, match_columns=match_columns)
+    # The teacher is trained only on the source cohort. After this step, the
+    # target workflow needs only the teacher's target-row risk scores.
     teacher = fit_source_teacher(
         objective,
         source[feature_columns].to_numpy(),
@@ -30,6 +38,8 @@ def main() -> None:
 
     target_X = target[feature_columns].to_numpy()
     teacher_score = teacher.predict_risk(target_X)
+    # This helper performs target train/validation/test splitting, eta sweep,
+    # final train+validation refit, and held-out test evaluation.
     result = fit_component_kl_with_eta_selection(
         objective,
         target_X,

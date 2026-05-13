@@ -1,4 +1,10 @@
-"""Matched NCC component-wise KL distillation smoke example."""
+"""Matched NCC component-wise KL distillation smoke example.
+
+This is the matched version of the proposed method. Each component is a matched
+case-control set, and the ComponentKL term aligns teacher and student local
+distributions inside that matched set. This is the closest single-file example
+to the paper's matched NCC objective, without source-teacher training.
+"""
 
 from compositedistill.base_objectives import MatchedNCCObjective
 from compositedistill.simulation import (
@@ -14,6 +20,8 @@ def main() -> None:
     data = simulate_matched_ncc_survival_data(400, seed=2026)
     feature_columns = [c for c in data.columns if c.startswith("X")]
     X = data[feature_columns].to_numpy()
+    # One teacher risk score per target row. The trainer will index these scores
+    # into each matched comparability set during loss computation.
     teacher_score = simulated_teacher_risk_score(X)
 
     trainer = StudentTrainer(

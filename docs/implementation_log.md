@@ -145,6 +145,10 @@ This file tracks code-implementation and migration updates for the public `Compo
   - `StudentTrainer.fit()` now documents required arrays, teacher scores, matching variables, and precomputed strata;
   - `teacher_student.py` documents how source teacher scores flow into target student training;
   - dataset, sampling, transfer-loss, and CLI files explain comparability-set handling.
+- Expanded the method explanation in `README.md` to state the component-level
+  local-normalization objective and KL transfer term.
+- Added `examples/README.md` plus richer per-example docstrings/comments so each
+  script states its role in the paper workflow.
 
 ## Next Migration Targets
 

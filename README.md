@@ -35,6 +35,29 @@ objective. For each comparability set, teacher and student risk scores are
 normalized within that set. The proposed transfer method adds a component-wise KL
 term that aligns the teacher-induced and student-induced local distributions.
 
+In paper terms, each component `k` has a comparability set `I(k)`: a full Cox
+risk set, a sampled NCC case-control set, or a matched NCC case-control set. The
+student produces a risk score for every individual in `I(k)`, and the teacher
+does the same. Both score vectors are converted into local soft labels by
+normalizing only over that component:
+
+```text
+p_student(i | I(k)) proportional to exp(student_score_i / temperature)
+p_teacher(i | I(k)) proportional to exp(teacher_score_i / temperature)
+```
+
+The student minimizes the ordinary component partial-likelihood loss plus a
+teacher-alignment term:
+
+```text
+target loss + eta * KL(p_teacher(. | I(k)) || p_student(. | I(k)))
+```
+
+This is the key difference from ordinary score matching. The method does not ask
+the student to match the teacher on an absolute global score scale. It asks the
+student to preserve the teacher's relative ordering and uncertainty inside the
+same local comparison that defines the student's survival objective.
+
 The release code separates two choices:
 
 - **Base objective**: Cox, NCC, or matched NCC target-cohort training.
@@ -180,17 +203,26 @@ python scripts/run_teacher_student_simulation.py --objective ncc
 
 ## Examples
 
-The examples are small smoke runs rather than full paper reproductions:
+The examples are small smoke runs rather than full paper reproductions. Start
+with [examples/README.md](examples/README.md) for a short walkthrough.
 
-```bash
-python examples/00_ncc_target_only_simulation.py
-python examples/01_matched_ncc_target_only_simulation.py
-python examples/02_ncc_component_kl_simulation.py
-python examples/03_matched_ncc_component_kl_simulation.py
-python examples/04_matched_ncc_compare_transfer_methods.py
-python examples/05_cox_special_case.py
-python examples/06_matched_ncc_teacher_student_eta_selection.py
-```
+- [00_ncc_target_only_simulation.py](examples/00_ncc_target_only_simulation.py):
+  NCC student trained only from target outcomes. This is the no-teacher
+  baseline.
+- [01_matched_ncc_target_only_simulation.py](examples/01_matched_ncc_target_only_simulation.py):
+  matched NCC target-only baseline with matched evaluation metrics.
+- [02_ncc_component_kl_simulation.py](examples/02_ncc_component_kl_simulation.py):
+  ComponentKL on sampled NCC comparability sets.
+- [03_matched_ncc_component_kl_simulation.py](examples/03_matched_ncc_component_kl_simulation.py):
+  ComponentKL on matched NCC comparability sets.
+- [04_matched_ncc_compare_transfer_methods.py](examples/04_matched_ncc_compare_transfer_methods.py):
+  side-by-side matched NCC comparison of target-only, ComponentKL, MSE
+  distillation, and fine-tuning.
+- [05_cox_special_case.py](examples/05_cox_special_case.py):
+  Cox / DeepSurv-style special case using CoxKL.
+- [06 eta-selection workflow](examples/06_matched_ncc_teacher_student_eta_selection.py):
+  full simulated teacher-student flow with validation-based `eta` selection and
+  held-out test metrics.
 
 ## Layout
 
