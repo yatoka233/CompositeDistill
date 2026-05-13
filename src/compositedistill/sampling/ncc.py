@@ -16,6 +16,9 @@ def sample_ncc_strata(
     """Sample NCC comparability sets around observed failures.
 
     Returns original row indices as ``[[case, control_1, ...], ...]``.
+    Each failure becomes one component. Controls are sampled from individuals
+    still at risk at the case time, matching the NCC approximation used by the
+    public examples.
     """
 
     if n_controls < 1:
@@ -35,6 +38,9 @@ def sample_ncc_strata(
     strata: list[list[int]] = []
     for case_pos in np.where(event_sorted)[0]:
         case_time = time_sorted[case_pos]
+        # In sorted-time coordinates, the risk set is a suffix of the cohort.
+        # The default includes subjects tied at the case time, then removes the
+        # case itself below.
         if use_ge_riskset:
             risk_pool = np.arange(case_pos, n, dtype=np.int64)
         else:
@@ -43,6 +49,7 @@ def sample_ncc_strata(
 
         pool = risk_pool[risk_pool != case_pos]
         if exclude_failures_at_same_time and pool.size:
+            # Other failures at exactly the case time are not used as controls.
             same_time = time_sorted[pool] == case_time
             pool = pool[~(same_time & event_sorted[pool])]
         if pool.size == 0:
@@ -52,4 +59,3 @@ def sample_ncc_strata(
         strata.append([int(order[case_pos]), *map(int, order[chosen])])
 
     return strata
-

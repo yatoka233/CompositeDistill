@@ -16,11 +16,13 @@ def component_kl_breslow_loss(
     temperature: float = 1.0,
     eps: float = 1e-12,
 ) -> Tensor:
-    """Base Cox/NCC loss plus component-wise KL teacher alignment.
+    """Base component loss plus component-wise KL teacher alignment.
 
     For NCC and matched NCC this function is called on one sampled or matched
     comparability set at a time. For Cox it is called on the full risk-set
-    objective.
+    objective. The teacher and student scores are locally normalized over the
+    same risk-set suffixes, so the transfer target is relative risk within the
+    component rather than an absolute event probability.
     """
 
     if temperature <= 0:
@@ -44,6 +46,8 @@ def component_kl_breslow_loss(
     teacher_centered = teacher_for_kl - teacher_for_kl.max()
     student_centered = student_for_kl - student_for_kl.max()
 
+    # The loss is evaluated on suffix risk sets after sorting by time. The
+    # suffix sums below give the normalizing constants for every event time.
     teacher_num = torch.exp(teacher_centered)
     student_num = torch.exp(student_centered)
     teacher_den = _suffix_sum(teacher_num)
@@ -72,7 +76,11 @@ def mse_distill_breslow_loss(
     *,
     eta: float | Tensor,
 ) -> Tensor:
-    """Base Cox/NCC loss plus MSE risk-score matching."""
+    """Base component loss plus MSE risk-score matching baseline.
+
+    Unlike ComponentKL, this baseline matches raw risk scores. It is useful as a
+    comparison because it does not respect the local normalization structure.
+    """
 
     log_risk, time, event, teacher_score = _sort_survival_tensors(
         log_risk,

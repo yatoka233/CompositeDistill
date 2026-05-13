@@ -134,6 +134,18 @@ This file tracks code-implementation and migration updates for the public `Compo
   - `cox_breslow_loss()` is retained as a compatibility alias and Cox-special-case name.
 - Updated README and method docs to explain why there is not a separate NCC loss formula in `base_objectives/losses.py`.
 
+### Readability Pass
+
+- Expanded `README.md` with:
+  - paper motivation and the gap relative to standard distillation;
+  - when the code is and is not appropriate to use;
+  - expected tabular data format and array inputs;
+  - teacher-student data flow from source teacher training to target eta selection.
+- Added targeted docstrings and comments in the main workflow files:
+  - `StudentTrainer.fit()` now documents required arrays, teacher scores, matching variables, and precomputed strata;
+  - `teacher_student.py` documents how source teacher scores flow into target student training;
+  - dataset, sampling, transfer-loss, and CLI files explain comparability-set handling.
+
 ## Next Migration Targets
 
 - Add a compact results writer for simulation examples.

@@ -3,44 +3,138 @@
 Companion code for **Component-Wise Composite Likelihood Distillation for
 Censored Time-to-Event Data**.
 
-This repository is intended to make the paper method readable and runnable on
-simulation examples. It is not a general-purpose survival analysis package.
+This repository is meant to make the paper method readable and runnable on
+simulation examples. It is not a general-purpose survival analysis package, and
+it does not include the restricted OPTN transplant data used in the paper.
 
-## Scope
+## What Problem This Addresses
 
-The public code focuses on the paper's main workflow: data-limited nested
-case-control (NCC) and matched NCC students trained from locally normalized
-comparability-set objectives. Cox / DeepSurv-style training is included as a
-special case and comparison objective.
+Many biomedical survival studies have a small target cohort, rare events, and
+covariates that are expensive, selectively measured, or available only under a
+structured sampling design. In those settings, training is often based on local
+comparisons rather than a fully specified global outcome distribution.
 
-The OPTN transplant case study uses restricted registry data and is not included
-in this repository. Public examples use simulated NCC and simulated matched NCC
-data only.
+Examples include:
 
-## Method
+- Cox / DeepSurv-style partial likelihood, where each failure is compared with
+  the risk set at that time.
+- Nested case-control (NCC) training, where each failure is compared with a
+  small sampled subset of controls from its risk set.
+- Matched NCC training, where controls must also match the case on design
+  variables such as donor or center characteristics.
 
-CompositeDistill separates two choices:
+Standard knowledge distillation usually assumes globally normalized prediction
+probabilities or directly comparable score scales. That assumption is a poor fit
+for these locally normalized objectives. In NCC and matched NCC, the stable
+learning signal is the relative risk within each comparability set.
+
+## Method In This Repository
+
+CompositeDistill transfers teacher information at the same level as the student
+objective. For each comparability set, teacher and student risk scores are
+normalized within that set. The proposed transfer method adds a component-wise KL
+term that aligns the teacher-induced and student-induced local distributions.
+
+The release code separates two choices:
 
 - **Base objective**: Cox, NCC, or matched NCC target-cohort training.
 - **Transfer method**: component-wise KL, MSE score distillation, fine-tuning,
   or CoxKL for Cox-compatible comparisons.
 
-For component-wise KL, teacher and student scores are normalized within the same
-comparability set. The KL term aligns these local distributions, and `eta`
-controls the strength of teacher guidance. `eta` should be selected on target
-validation data because teacher information can help or hurt depending on
-source-target alignment.
+The distillation weight `eta` controls how strongly the teacher guides the
+student. It should be selected on target validation data because teacher signal
+can help or hurt depending on source-target alignment.
 
 Implementation note: Cox, NCC, and matched NCC do not have three unrelated loss
 formulas in this code. They share `component_partial_likelihood_loss()` after
 the relevant comparability set has been constructed. Cox applies it to the full
 risk-set representation; NCC applies it to each sampled case-control risk set;
-matched NCC applies it to each matched sampled risk set. The base objective
-classes and sampling utilities define which components are used.
+matched NCC applies it to each matched sampled risk set.
 
-Fine-tuning is implemented as a baseline that copies compatible shared network
-parameters from a teacher model before training on target outcomes. The input
-layer is skipped by default, so teacher and student feature sets can differ.
+Fine-tuning is included as a baseline. It copies compatible shared network
+parameters from a teacher model before target-cohort training. The input layer is
+skipped by default, so teacher and student feature sets can differ.
+
+## When This Code Is Relevant
+
+This code is most relevant when:
+
+- You have censored time-to-event data with `time` and `event` columns.
+- Your target cohort is small or event-limited.
+- You want to train an NCC or matched NCC student from sampled comparability
+  sets.
+- You have teacher information from a source cohort or source model, and the
+  teacher can be evaluated on target individuals.
+- You care about local relative-risk information rather than globally calibrated
+  event probabilities.
+
+This code is not intended for:
+
+- Publishing or reproducing the restricted OPTN analysis directly.
+- A complete production survival modeling pipeline.
+- Arbitrary composite likelihoods beyond the Cox/NCC/matched NCC workflows
+  implemented here.
+
+## Data Format
+
+The code accepts NumPy arrays, but the examples use a pandas-style table with
+one row per individual.
+
+Minimum columns:
+
+| Column | Meaning | Example |
+| --- | --- | --- |
+| `duration` | observed follow-up time | `12.4` |
+| `event` | event indicator, usually `1` for failure and `0` for censored | `1` |
+| feature columns | covariates used by the risk model | `X1`, `X2`, ... |
+
+Matched NCC additionally needs matching variables:
+
+| Column | Meaning | Example |
+| --- | --- | --- |
+| `match_age_group` | example matching stratum | `2` |
+| `match_binary` | example matching stratum | `0` |
+
+Example target table:
+
+```text
+X1      X2      X3      ...   duration   event   match_age_group   match_binary
+0.12   -1.30    0.44          8.7        1       0                 1
+-0.33   0.51   -0.20          15.2       0       0                 1
+1.04    0.19    0.88          3.1        1       2                 0
+```
+
+For array-based use:
+
+```python
+X = data[feature_columns].to_numpy()
+event = data["event"].to_numpy()
+time = data["duration"].to_numpy()
+match_values = data[match_columns].to_numpy()  # only for matched NCC
+```
+
+For component-wise KL, the teacher must provide one risk score per target row:
+
+```python
+teacher_score = teacher.predict_risk(X)
+```
+
+## Data Flow
+
+The main teacher-student workflow is:
+
+1. Prepare a source cohort for teacher training.
+2. Prepare a target cohort for student training and evaluation.
+3. Train a teacher model on the source cohort.
+4. Evaluate the teacher on all target rows to get `teacher_score`.
+5. Split target rows into train, validation, and test.
+6. Build Cox, NCC, or matched NCC comparability sets from the target rows.
+7. Train students over an `eta` grid using component-wise KL.
+8. Select `eta` by target validation predictive deviance.
+9. Refit on target train+validation and report held-out test metrics.
+
+For matched NCC, validation selection uses stratified predictive deviance by
+default.
 
 ## Install
 
@@ -75,10 +169,8 @@ python scripts/run_teacher_student_simulation.py \
   --output-dir results/matched_ncc_demo
 ```
 
-The script trains a source-cohort teacher, evaluates it on target units to
-generate teacher scores, selects `eta` on target validation data, refits on
-train+validation, and reports held-out test metrics. For matched NCC, selection
-uses stratified predictive deviance by default.
+The script prints the validation sweep, selected `eta`, and held-out test
+metrics. If `--output-dir` is supplied, it also writes `metrics.json`.
 
 Run an NCC version of the same workflow:
 

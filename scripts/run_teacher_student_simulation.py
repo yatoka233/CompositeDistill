@@ -67,6 +67,8 @@ def main() -> None:
     match_columns = ["match_age_group", "match_binary"]
     source_seed = args.seed + 1
 
+    # The CLI intentionally uses simulated data only. It mirrors the paper
+    # workflow without requiring OPTN data or private preprocessing scripts.
     if args.objective == "matched_ncc":
         source = simulate_matched_ncc_survival_data(args.n_source, seed=source_seed)
         target = simulate_matched_ncc_survival_data(args.n_target, seed=args.seed)
@@ -85,6 +87,8 @@ def main() -> None:
 
     source_X = source[feature_columns].to_numpy()
     target_X = target[feature_columns].to_numpy()
+    # Train the teacher on the source cohort, then evaluate the teacher on every
+    # target row. ComponentKL only needs these target-row teacher scores.
     teacher = fit_source_teacher(
         objective,
         source_X,
@@ -100,6 +104,8 @@ def main() -> None:
     )
     teacher_score = teacher.predict_risk(target_X)
 
+    # The helper handles target train/validation/test splitting, eta selection,
+    # final train+validation refit, and held-out test evaluation.
     result = fit_component_kl_with_eta_selection(
         objective,
         target_X,

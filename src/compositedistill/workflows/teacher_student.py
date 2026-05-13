@@ -13,7 +13,12 @@ from compositedistill.workflows.student import StudentTrainer
 
 @dataclass(frozen=True)
 class SplitIndices:
-    """Row indices for a target-cohort train/validation/test split."""
+    """Row indices for a target-cohort train/validation/test split.
+
+    We keep indices instead of materialized arrays so the same split can be
+    applied consistently to features, outcomes, teacher scores, and matching
+    variables.
+    """
 
     train: np.ndarray
     validation: np.ndarray
@@ -32,7 +37,7 @@ class EtaSelectionResult:
 
 @dataclass
 class ComponentKLWorkflowResult:
-    """Result of a simple teacher-guided ComponentKL workflow."""
+    """Result of the paper-style teacher-guided ComponentKL workflow."""
 
     split_indices: SplitIndices
     selection: EtaSelectionResult
@@ -48,7 +53,7 @@ def make_train_validation_test_split(
     seed: int = 42,
     shuffle: bool = True,
 ) -> SplitIndices:
-    """Create deterministic row indices for public examples and smoke tests."""
+    """Create deterministic target train/validation/test indices."""
 
     if n_samples < 3:
         raise ValueError("n_samples must be at least 3.")
@@ -92,7 +97,12 @@ def fit_source_teacher(
     seed: int = 42,
     device: str | None = None,
 ) -> StudentTrainer:
-    """Train a source-cohort teacher with the ordinary target objective."""
+    """Train a source-cohort teacher with no transfer term.
+
+    This helper intentionally reuses StudentTrainer. A teacher is just a model
+    trained on source data under the chosen base objective; its predictions on
+    target rows become ``teacher_score`` for the student.
+    """
 
     teacher = StudentTrainer(base_objective=base_objective, device=device)
     teacher.fit(
@@ -134,7 +144,12 @@ def select_component_kl_eta(
     seed: int = 42,
     device: str | None = None,
 ) -> EtaSelectionResult:
-    """Select ``eta`` by minimizing validation predictive deviance."""
+    """Select ``eta`` by minimizing target validation deviance.
+
+    For matched NCC, the default selection metric is stratified predictive
+    deviance because evaluation should respect the matching structure. For
+    ordinary NCC, the default is predictive deviance on the validation rows.
+    """
 
     if not eta_values:
         raise ValueError("eta_values must contain at least one value.")
@@ -151,6 +166,8 @@ def select_component_kl_eta(
 
     for offset, eta in enumerate(eta_values):
         eta_value = float(eta)
+        # Each eta gets a fresh student. This is slower than warm-starting but
+        # keeps the validation comparison easy to reason about in a paper demo.
         trainer = StudentTrainer(
             base_objective=base_objective,
             transfer_method=ComponentKL(eta=eta_value, temperature=temperature),
@@ -218,7 +235,12 @@ def fit_component_kl_with_eta_selection(
     seed: int = 42,
     device: str | None = None,
 ) -> ComponentKLWorkflowResult:
-    """Run target split, eta selection, final training, and test evaluation."""
+    """Run target split, eta selection, final training, and test evaluation.
+
+    The caller supplies teacher scores already evaluated on the target cohort.
+    This mirrors the paper data flow: the source teacher is trained separately,
+    then only its target-row scores are needed for student training.
+    """
 
     X = np.asarray(X, dtype=np.float32)
     event = np.asarray(event)
@@ -263,6 +285,8 @@ def fit_component_kl_with_eta_selection(
         device=device,
     )
 
+    # After eta is selected, refit on all non-test target data before reporting
+    # held-out test metrics.
     train_validation_idx = np.sort(np.concatenate([train_idx, val_idx]))
     final_trainer = StudentTrainer(
         base_objective=base_objective,

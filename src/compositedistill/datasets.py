@@ -9,7 +9,11 @@ from torch.utils.data import Dataset
 
 
 class SurvivalDataset(Dataset):
-    """Ordinary right-censored survival dataset sorted by observed time."""
+    """Ordinary right-censored survival dataset sorted by observed time.
+
+    Used for the Cox / DeepSurv special case. The target tensor stores
+    ``[event, time]`` so the training loop can share code with StratumDataset.
+    """
 
     def __init__(
         self,
@@ -39,7 +43,13 @@ class SurvivalDataset(Dataset):
 
 
 class StratumDataset(Dataset):
-    """Dataset where each item is one NCC or matched NCC comparability set."""
+    """Dataset where each item is one NCC or matched NCC comparability set.
+
+    ``strata_indices`` contains original row indices such as
+    ``[case, control_1, control_2, ...]``. Each item is sorted by observed time
+    before it is returned because the component partial-likelihood loss uses
+    risk-set suffix sums.
+    """
 
     def __init__(
         self,
@@ -52,7 +62,11 @@ class StratumDataset(Dataset):
     ) -> None:
         self.X = np.asarray(X, dtype=np.float32)
         self.y = np.column_stack([np.asarray(event), np.asarray(time)]).astype(np.float32)
-        self.teacher_score = None if teacher_score is None else np.asarray(teacher_score, dtype=np.float32)
+        self.teacher_score = (
+            None
+            if teacher_score is None
+            else np.asarray(teacher_score, dtype=np.float32)
+        )
         self.strata_indices = [np.asarray(indices, dtype=np.int64) for indices in strata_indices]
 
     def __len__(self) -> int:
@@ -73,7 +87,12 @@ class StratumDataset(Dataset):
 
 
 def stratum_collate(batch):
-    """Keep variable-length strata as lists for per-stratum loss evaluation."""
+    """Keep variable-length strata as lists for per-component loss evaluation.
+
+    PyTorch's default collate would try to stack strata, but NCC strata can have
+    different lengths when too few controls are available. The trainer therefore
+    receives lists and evaluates each component separately.
+    """
 
     xs, ys, scores = [], [], []
     for item in batch:

@@ -30,7 +30,14 @@ from compositedistill.transfer_methods.losses import (
 
 @dataclass
 class StudentTrainer:
-    """Configuration facade for target-only or teacher-guided student training."""
+    """Fit a student under a base objective, optionally with teacher transfer.
+
+    The base objective decides which comparability sets are used:
+    full cohort risk sets for Cox, sampled risk sets for NCC, or matched sampled
+    risk sets for matched NCC. Transfer methods are layered on top of that base
+    objective. ComponentKL and MSEDistill use ``teacher_score``; FineTune uses a
+    ``teacher_model`` only for parameter initialization.
+    """
 
     base_objective: BaseObjective
     transfer_method: TransferMethod | None = None
@@ -71,7 +78,27 @@ class StudentTrainer:
         seed: int = 42,
         verbose: bool = False,
     ) -> dict[str, list[float]]:
-        """Fit a target-only or teacher-guided student."""
+        """Fit the configured student.
+
+        Parameters
+        ----------
+        X, event, time:
+            Target-cohort features and survival outcome. ``event`` should use
+            the objective's event code, usually 1 for failure and 0 for censored.
+        teacher_score:
+            One teacher risk score per target row, required for ComponentKL,
+            MSEDistill, and CoxKL. Scores are consumed only inside the target
+            comparability sets.
+        teacher_model:
+            Source model used by FineTune to copy compatible shared parameters.
+        match_values:
+            Matching variables for MatchedNCCObjective. Rows must align with X.
+        strata_indices:
+            Optional precomputed comparability sets. If omitted, they are built
+            from ``event``, ``time``, and possibly ``match_values``.
+        model:
+            Optional student model. If omitted, a small RiskMLP is created.
+        """
 
         if epochs < 1:
             raise ValueError("epochs must be at least 1.")
@@ -92,6 +119,8 @@ class StudentTrainer:
         if self.transfer_method is not None and not is_finetune and teacher_score is None:
             raise ValueError("teacher_score is required when transfer_method is set.")
 
+        # Build the base-objective data representation before considering the
+        # transfer loss. For NCC variants this creates one item per component.
         dataset = self._build_dataset(
             X,
             event,
@@ -105,6 +134,9 @@ class StudentTrainer:
 
         self.model = model if model is not None else RiskMLP(input_dim=X.shape[1])
         if is_finetune:
+            # Fine-tuning is an initialization baseline, not an additional loss.
+            # We skip the input layer by default because teacher/student feature
+            # dimensions often differ.
             self.transferred_parameters_ = _copy_compatible_parameters(
                 teacher_model,
                 self.model,
@@ -156,7 +188,12 @@ class StudentTrainer:
         *,
         strata: np.ndarray | None = None,
     ) -> dict[str, float]:
-        """Evaluate fitted risk scores with lightweight survival metrics."""
+        """Evaluate fitted risk scores with lightweight survival metrics.
+
+        Passing ``strata`` activates matched/stratified metrics. For matched NCC
+        examples this is typically the same matching matrix used to build the
+        comparability sets.
+        """
 
         risk = self.predict_risk(X)
         metrics = {
@@ -188,6 +225,12 @@ class StudentTrainer:
         strata_indices: list[list[int]] | None,
         seed: int,
     ):
+        """Create the dataset object implied by the base objective.
+
+        Cox uses the full target cohort. NCC and matched NCC use StratumDataset,
+        where each item is one local component containing the case and sampled
+        controls.
+        """
         if isinstance(self.base_objective, CoxObjective):
             return SurvivalDataset(X, event, time, teacher_score=teacher_score)
 
@@ -234,6 +277,9 @@ class StudentTrainer:
 
     def _batch_loss(self, batch) -> torch.Tensor:
         if isinstance(batch[0], list):
+            # Variable-length NCC strata cannot be stacked into one tensor.
+            # Compute each component loss separately and average over the batch
+            # of sampled components.
             xs_list, ys_list, scores_list = batch
             losses = []
             for xs, ys, teacher_score in zip(xs_list, ys_list, scores_list):
@@ -314,6 +360,13 @@ def _copy_compatible_parameters(
     *,
     skip_input_layer: bool = True,
 ) -> list[str]:
+    """Copy shared teacher parameters into a student for FineTune.
+
+    Parameters are copied only when the state-dict key exists in both models and
+    the tensor shapes match. This mirrors the paper baseline where hidden layers
+    can transfer even when the input layer changes because teacher and student
+    use different feature sets.
+    """
     if teacher_model is None:
         raise ValueError("teacher_model is required for fine-tuning.")
 

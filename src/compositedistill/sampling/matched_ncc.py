@@ -18,6 +18,7 @@ def sample_matched_ncc_strata(
 
     Controls are restricted to the same matching pattern as the case.
     ``match_values`` can be one-dimensional or two-dimensional.
+    Returns original row indices as ``[[case, control_1, ...], ...]``.
     """
 
     if n_controls < 1:
@@ -38,6 +39,8 @@ def sample_matched_ncc_strata(
     match_sorted = match_values[order]
     n = len(time_sorted)
 
+    # Group sorted positions by exact matching pattern. A control must be both
+    # at risk and in the same group as the case.
     keys = _row_keys(match_sorted)
     groups: dict[tuple[object, ...], list[int]] = {}
     for idx, key in enumerate(keys):
@@ -53,6 +56,8 @@ def sample_matched_ncc_strata(
         else:
             start = np.searchsorted(time_sorted, case_time, side="right")
 
+        # ``same_match_positions`` is sorted, so searchsorted gives the first
+        # matched subject that is also in the risk-set suffix.
         group_start = np.searchsorted(same_match_positions, start, side="left")
         pool = same_match_positions[group_start:]
         pool = pool[pool != case_pos]
