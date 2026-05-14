@@ -151,6 +151,8 @@ This file tracks code-implementation and migration updates for the public `Compo
   script states its role in the paper workflow.
 - Extracted two paper figures into `docs/figures/` and linked them from
   `README.md` to illustrate risk-set sampling and eta sensitivity.
+- Replaced the README's numbered data-flow list with a compact two-stream
+  diagram showing how source teacher scores join target comparability sets.
 
 ## Next Migration Targets
 

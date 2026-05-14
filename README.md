@@ -183,19 +183,37 @@ teacher_score = teacher.predict_risk(X)
 
 ## Data Flow
 
-The main teacher-student workflow is:
+The workflow has two streams that meet only when training the student:
 
-1. Prepare a source cohort for teacher training.
-2. Prepare a target cohort for student training and evaluation.
-3. Train a teacher model on the source cohort.
-4. Evaluate the teacher on all target rows to get `teacher_score`.
-5. Split target rows into train, validation, and test.
-6. Build Cox, NCC, or matched NCC comparability sets from the target rows.
-7. Train students over an `eta` grid using component-wise KL.
-8. Select `eta` by target validation predictive deviance.
-9. Refit on target train+validation and report held-out test metrics.
+```text
+Source cohort                         Target cohort
+features, time, event                 features, time, event, match variables
+      |                                      |
+      v                                      v
+Fit source teacher                  Split target train / validation / test
+      |                                      |
+      v                                      v
+Score the target rows               Build target comparability sets
+      |                              Cox, NCC, or matched NCC
+      |                                      |
+      +--------------------+-----------------+
+                           v
+               Train ComponentKL students
+                 over candidate eta values
+                           |
+                           v
+             Select eta on target validation
+                           |
+                           v
+             Refit on target train + validation
+                           |
+                           v
+              Report held-out target test metrics
+```
 
-For matched NCC, validation selection uses stratified predictive deviance by
+The key alignment step is `teacher_score`: the source teacher is evaluated on
+the same target rows that will appear in the student's comparability sets. For
+matched NCC, validation selection uses stratified predictive deviance by
 default.
 
 ## Install
