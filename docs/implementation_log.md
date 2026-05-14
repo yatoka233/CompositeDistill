@@ -149,6 +149,8 @@ This file tracks code-implementation and migration updates for the public `Compo
   local-normalization objective and KL transfer term.
 - Added `examples/README.md` plus richer per-example docstrings/comments so each
   script states its role in the paper workflow.
+- Extracted two paper figures into `docs/figures/` and linked them from
+  `README.md` to illustrate risk-set sampling and eta sensitivity.
 
 ## Next Migration Targets
 

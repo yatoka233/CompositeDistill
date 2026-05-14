@@ -23,6 +23,19 @@ Examples include:
 - Matched NCC training, where controls must also match the case on design
   variables such as donor or center characteristics.
 
+<p align="center">
+  <img
+    src="docs/figures/paper_figure1_ncc_measurement.png"
+    width="620"
+    alt="Time-to-event follow-up with risk-set sampling and selective covariate measurement"
+  >
+</p>
+
+<p align="center">
+  <em>Paper Figure 1 illustrates the setting: outcomes are followed over time,
+  while detailed covariates may be measured only within selected risk sets.</em>
+</p>
+
 Standard knowledge distillation usually assumes globally normalized prediction
 probabilities or directly comparable score scales. That assumption is a poor fit
 for these locally normalized objectives. In NCC and matched NCC, the stable
@@ -30,33 +43,76 @@ learning signal is the relative risk within each comparability set.
 
 ## Method In This Repository
 
-CompositeDistill transfers teacher information at the same level as the student
-objective. For each comparability set, teacher and student risk scores are
-normalized within that set. The proposed transfer method adds a component-wise KL
-term that aligns the teacher-induced and student-induced local distributions.
+CompositeDistill implements the component-wise KL method from the paper. The
+method starts from the observation that Cox, NCC, and matched NCC objectives are
+locally normalized: each likelihood component $k$ is defined on a comparability
+set $I(k)$, such as a full risk set, sampled NCC set, or matched sampled set.
 
-In paper terms, each component `k` has a comparability set `I(k)`: a full Cox
-risk set, a sampled NCC case-control set, or a matched NCC case-control set. The
-student produces a risk score for every individual in `I(k)`, and the teacher
-does the same. Both score vectors are converted into local soft labels by
-normalizing only over that component:
+For a possible event-label pattern $y^{(k)}$ in the component's restricted
+outcome space $Y^{(k)}$, the student distribution is
 
-```text
-p_student(i | I(k)) proportional to exp(student_score_i / temperature)
-p_teacher(i | I(k)) proportional to exp(teacher_score_i / temperature)
-```
+$$
+f_k(y^{(k)};\beta)
+=
+\frac{
+  \exp\left\{\sum_{i \in I(k)} y_i^{(k)} s_\beta(X_i)\right\}
+}{
+  Z_k(\beta)
+}.
+$$
 
-The student minimizes the ordinary component partial-likelihood loss plus a
-teacher-alignment term:
+The teacher gives each target individual a risk score $\tilde{s}(X_i)$. The
+same local normalization converts those teacher scores into a component-level
+teacher distribution:
 
-```text
-target loss + eta * KL(p_teacher(. | I(k)) || p_student(. | I(k)))
-```
+$$
+\tilde f_k(y^{(k)})
+=
+\frac{
+  \exp\left\{\sum_{i \in I(k)} y_i^{(k)} \tilde{s}(X_i)\right\}
+}{
+  \tilde Z_k
+}.
+$$
 
-This is the key difference from ordinary score matching. The method does not ask
-the student to match the teacher on an absolute global score scale. It asks the
-student to preserve the teacher's relative ordering and uncertainty inside the
-same local comparison that defines the student's survival objective.
+The proposed transfer term is the component-wise KL divergence from the teacher
+distribution to the student distribution:
+
+$$
+D(\tilde f \Vert f_\beta)
+=
+\sum_{k=1}^{K}
+\mathrm{KL}\left(\tilde f_k \Vert f_k(\cdot;\beta)\right).
+$$
+
+The student is trained with the composite objective
+
+$$
+\ell_\eta(\beta)
+=
+\ell(\beta) - \eta D(\tilde f \Vert f_\beta),
+$$
+
+where $\eta \ge 0$ controls the amount of teacher guidance. In code we minimize
+the negative version of this objective. The important point is that the teacher
+is matched to the student inside each comparability set, not by forcing the
+student to reproduce a globally calibrated risk score.
+
+The paper also gives an equivalent soft-label view: the observed event indicator
+inside a component is blended with the teacher-implied marginal event
+probability in that same component,
+
+$$
+\tilde y_i^{(k)}
+=
+\frac{1}{1+\eta} y_i^{(k)}
++
+\frac{\eta}{1+\eta} \tilde p_{ik}.
+$$
+
+This is why the method is useful for data-limited NCC and matched NCC settings:
+the student remains anchored to target outcomes while borrowing local
+relative-risk information from a source-trained teacher.
 
 The release code separates two choices:
 
@@ -67,6 +123,20 @@ The release code separates two choices:
 The distillation weight `eta` controls how strongly the teacher guides the
 student. It should be selected on target validation data because teacher signal
 can help or hurt depending on source-target alignment.
+
+<p align="center">
+  <img
+    src="docs/figures/paper_figure6_eta_sensitivity.png"
+    width="780"
+    alt="Eta sensitivity curves for component-wise KL distillation"
+  >
+</p>
+
+<p align="center">
+  <em>The paper's eta sweep shows the intended validation problem: teacher
+  guidance can help substantially, but the useful strength depends on teacher
+  quality.</em>
+</p>
 
 Implementation note: Cox, NCC, and matched NCC do not have three unrelated loss
 formulas in this code. They share `component_partial_likelihood_loss()` after
