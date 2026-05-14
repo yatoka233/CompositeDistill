@@ -51,18 +51,18 @@ set $I(k)$, such as a full risk set, sampled NCC set, or matched sampled set.
 For a possible event-label pattern $y^{(k)}$ in the component's restricted
 outcome space $Y^{(k)}$, the student distribution is
 
-$$f_k(y^{(k)};\beta) = \frac{\exp\left\{\sum_{i \in I(k)} y_i^{(k)} s_\beta(X_i)\right\}}{Z_k(\beta)}.$$
+$$f_k(y^{(k)};\beta) = \frac{\exp(\sum_{i \in I(k)} y_i^{(k)} s_\beta(X_i))}{Z_k(\beta)}.$$
 
 The teacher gives each target individual a risk score $\tilde{s}(X_i)$. The
 same local normalization converts those teacher scores into a component-level
 teacher distribution:
 
-$$\tilde f_k(y^{(k)}) = \frac{\exp\left\{\sum_{i \in I(k)} y_i^{(k)} \tilde{s}(X_i)\right\}}{\tilde Z_k}.$$
+$$\tilde f_k(y^{(k)}) = \frac{\exp(\sum_{i \in I(k)} y_i^{(k)} \tilde{s}(X_i))}{\tilde Z_k}.$$
 
 The proposed transfer term is the component-wise KL divergence from the teacher
 distribution to the student distribution:
 
-$$D(\tilde f \Vert f_\beta) = \sum_{k=1}^{K} \mathrm{KL}\left(\tilde f_k \Vert f_k(\cdot;\beta)\right).$$
+$$D(\tilde f \Vert f_\beta) = \sum_{k=1}^{K} \mathrm{KL}(\tilde f_k \Vert f_k(\cdot;\beta)).$$
 
 The student is trained with the composite objective
 
