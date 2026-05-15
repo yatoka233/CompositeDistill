@@ -70,6 +70,12 @@ class StudentTrainer:
         teacher_model: nn.Module | None = None,
         match_values: np.ndarray | None = None,
         strata_indices: list[list[int]] | None = None,
+        validation_data: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+        teacher_score_validation: np.ndarray | None = None,
+        match_values_validation: np.ndarray | None = None,
+        strata_indices_validation: list[list[int]] | None = None,
+        early_stopping_patience: int | None = None,
+        early_stopping_min_delta: float = 0.0,
         model: nn.Module | None = None,
         epochs: int = 8,
         batch_size: int = 16,
@@ -96,6 +102,17 @@ class StudentTrainer:
         strata_indices:
             Optional precomputed comparability sets. If omitted, they are built
             from ``event``, ``time``, and possibly ``match_values``.
+        validation_data:
+            Optional ``(X_validation, event_validation, time_validation)`` tuple
+            used only for validation-loss monitoring and early stopping. It is
+            not merged into the training data.
+        teacher_score_validation, match_values_validation:
+            Validation-side teacher scores and matching variables. These are
+            required when the validation objective needs them.
+        early_stopping_patience:
+            Number of epochs without validation-loss improvement before
+            restoring the best validation checkpoint. If ``None``, all epochs
+            are run.
         model:
             Optional student model. If omitted, a small RiskMLP is created.
         """
@@ -131,6 +148,25 @@ class StudentTrainer:
             seed,
         )
         loader = self._build_loader(dataset, batch_size)
+        validation_loader = None
+        if validation_data is not None:
+            X_validation, event_validation, time_validation = validation_data
+            if self.transfer_method is not None and not is_finetune:
+                if teacher_score_validation is None:
+                    raise ValueError(
+                        "teacher_score_validation is required when validating "
+                        "teacher-guided training."
+                    )
+            validation_dataset = self._build_dataset(
+                X_validation,
+                event_validation,
+                time_validation,
+                teacher_score_validation,
+                match_values_validation,
+                strata_indices_validation,
+                seed + 10_000,
+            )
+            validation_loader = self._build_loader(validation_dataset, batch_size)
 
         self.model = model if model is not None else RiskMLP(input_dim=X.shape[1])
         if is_finetune:
@@ -152,6 +188,10 @@ class StudentTrainer:
         )
 
         losses: list[float] = []
+        validation_losses: list[float] = []
+        best_validation_loss = float("inf")
+        best_state: dict[str, torch.Tensor] | None = None
+        patience_counter = 0
         for epoch in range(epochs):
             self.model.train()
             running_loss = 0.0
@@ -166,10 +206,40 @@ class StudentTrainer:
 
             epoch_loss = running_loss / max(n_batches, 1)
             losses.append(epoch_loss)
+            validation_loss = None
+            if validation_loader is not None:
+                validation_loss = self._loader_loss(validation_loader)
+                validation_losses.append(validation_loss)
+                improved = validation_loss < (best_validation_loss - early_stopping_min_delta)
+                if improved:
+                    best_validation_loss = validation_loss
+                    best_state = {
+                        key: value.detach().cpu().clone()
+                        for key, value in self.model.state_dict().items()
+                    }
+                    patience_counter = 0
+                else:
+                    patience_counter += 1
+
             if verbose:
-                print(f"epoch={epoch + 1} loss={epoch_loss:.4f}")
+                message = f"epoch={epoch + 1} loss={epoch_loss:.4f}"
+                if validation_loss is not None:
+                    message += f" val_loss={validation_loss:.4f}"
+                print(message)
+
+            if (
+                early_stopping_patience is not None
+                and validation_loader is not None
+                and patience_counter >= early_stopping_patience
+            ):
+                break
+
+        if best_state is not None:
+            self.model.load_state_dict(best_state)
 
         self.history_ = {"loss": losses}
+        if validation_losses:
+            self.history_["val_loss"] = validation_losses
         return self.history_
 
     def predict_risk(self, X: np.ndarray) -> np.ndarray:
@@ -299,6 +369,18 @@ class StudentTrainer:
             teacher_score = teacher_score.to(self.device)
         log_risk = self.model(inputs)
         return self._objective_loss(log_risk, target[:, 1], target[:, 0], teacher_score)
+
+    def _loader_loss(self, loader) -> float:
+        if self.model is None:
+            raise RuntimeError("Call fit before evaluating validation loss.")
+
+        self.model.eval()
+        losses: list[float] = []
+        with torch.no_grad():
+            for batch in loader:
+                losses.append(float(self._batch_loss(batch).detach().cpu()))
+        self.model.train()
+        return float(np.mean(losses)) if losses else float("inf")
 
     def _objective_loss(
         self,

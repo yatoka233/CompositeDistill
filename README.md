@@ -90,8 +90,11 @@ The release code separates two choices:
   or CoxKL for Cox-compatible comparisons.
 
 The distillation weight `eta` controls how strongly the teacher guides the
-student. It should be selected on target validation data because teacher signal
-can help or hurt depending on source-target alignment.
+student. The main CLI tunes `eta` together with `temperature` by Optuna
+cross-validation inside the target training split, while keeping the target
+validation split for early stopping and the target test split for final
+evaluation. Teacher signal can help or hurt depending on source-target
+alignment, so `eta` should not be treated as a fixed universal constant.
 
 <p align="center">
   <img
@@ -102,9 +105,8 @@ can help or hurt depending on source-target alignment.
 </p>
 
 <p align="center">
-  <em>The paper's eta sweep shows the intended validation problem: teacher
-  guidance can help substantially, but the useful strength depends on teacher
-  quality.</em>
+  <em>The paper's eta sweep motivates tuning: teacher guidance can help
+  substantially, but the useful strength depends on teacher quality.</em>
 </p>
 
 Implementation note: Cox, NCC, and matched NCC do not have three unrelated loss
@@ -193,28 +195,34 @@ features, time, event                 features, time, event, match variables
 Fit source teacher                  Split target train / validation / test
       |                                      |
       v                                      v
-Score the target rows               Build target comparability sets
-      |                              Cox, NCC, or matched NCC
+Score the target rows               Stage 1 Optuna CV on target train
+      |                              choose NN / optimizer parameters
+      |                                      |
+      |                                      v
+      |                              Stage 2 Optuna CV on target train
+      |                              choose eta and temperature
       |                                      |
       +--------------------+-----------------+
                            v
-               Train ComponentKL students
-                 over candidate eta values
+               Fit final ComponentKL student
+                 on target train only
                            |
                            v
-             Select eta on target validation
-                           |
-                           v
-             Refit on target train + validation
+             Use target validation for early stopping
                            |
                            v
               Report held-out target test metrics
 ```
 
 The key alignment step is `teacher_score`: the source teacher is evaluated on
-the same target rows that will appear in the student's comparability sets. For
-matched NCC, validation selection uses stratified predictive deviance by
-default.
+the same target rows that will appear in the student's comparability sets.
+Optuna scores candidate hyperparameters by cross-validation inside the target
+training split. The target validation split is reserved for early stopping, and
+the target test split is used only once for final evaluation.
+
+The target-only baseline uses the target stream only. It runs the same stage-1
+Optuna search for neural-network and optimizer parameters, skips teacher
+scoring and ComponentKL stage 2, and evaluates once on the held-out test split.
 
 ## Install
 
@@ -243,14 +251,17 @@ python scripts/run_teacher_student_simulation.py \
   --n-source 300 \
   --n-target 240 \
   --n-controls 6 \
-  --eta-values 0,0.5,1,2 \
+  --nn-trials 5 \
+  --distill-trials 5 \
+  --cv-splits 3 \
   --teacher-epochs 1 \
   --student-epochs 1 \
   --output-dir results/matched_ncc_demo
 ```
 
-The script prints the validation sweep, selected `eta`, and held-out test
-metrics. If `--output-dir` is supplied, it also writes `metrics.json`.
+The script prints selected neural-network hyperparameters, selected ComponentKL
+hyperparameters (`eta` and `temperature`), and held-out test metrics. If
+`--output-dir` is supplied, it also writes `metrics.json`.
 
 Run an NCC version of the same workflow:
 
@@ -258,14 +269,209 @@ Run an NCC version of the same workflow:
 python scripts/run_teacher_student_simulation.py --objective ncc
 ```
 
+Run the target-only baseline with the same train-CV / validation-early-stop /
+test-evaluation protocol:
+
+```bash
+python scripts/run_teacher_student_simulation.py \
+  --workflow target_only \
+  --objective matched_ncc
+```
+
+## Training Workflows
+
+The public code supports two main student workflows:
+
+- **Target-only student**: train the student from target outcomes only.
+- **ComponentKL distillation**: train the student from target outcomes plus
+  teacher risk scores evaluated on the same target rows.
+
+The CLI is the shortest way to run the simulation examples. For custom search
+ranges, use the Python workflow helpers.
+
+### Target-Only With Fixed Parameters
+
+Use `StudentTrainer` directly when you want to choose the network and optimizer
+settings yourself.
+
+```python
+from compositedistill import NCCObjective, RiskMLP, StudentTrainer
+
+objective = NCCObjective(n_controls=8)
+model = RiskMLP(
+    input_dim=X.shape[1],
+    hidden_dim=32,
+    num_layers=2,
+    dropout=0.10,
+)
+
+trainer = StudentTrainer(base_objective=objective, transfer_method=None)
+history = trainer.fit(
+    X_train,
+    event_train,
+    time_train,
+    model=model,
+    epochs=50,
+    batch_size=16,
+    learning_rate=1e-3,
+    weight_decay=1e-4,
+)
+metrics = trainer.evaluate(X_test, event_test, time_test)
+```
+
+For matched NCC, use `MatchedNCCObjective(...)` and pass `match_values=...` to
+`fit()`. No teacher model or `teacher_score` is needed.
+
+### Target-Only With Optuna Tuning
+
+Use `fit_target_only_with_optuna_selection()` when the target-only baseline
+should use the same split protocol as the distillation workflow: Optuna CV
+inside target train, target validation only for early stopping, and target test
+only for final evaluation.
+
+```python
+from compositedistill import (
+    NCCObjective,
+    NNHyperparameterSpace,
+    fit_target_only_with_optuna_selection,
+)
+
+nn_space = NNHyperparameterSpace(
+    hidden_dim_range=(16, 128),
+    num_layers_range=(1, 3),
+    dropout_range=(0.0, 0.30),
+    learning_rate_range=(1e-4, 1e-2),
+    weight_decay_range=(1e-6, 1e-3),
+    batch_size_choices=(8, 16, 32),
+)
+
+result = fit_target_only_with_optuna_selection(
+    NCCObjective(n_controls=8),
+    X,
+    event,
+    time,
+    nn_space=nn_space,
+    n_trials=20,
+    n_cv_splits=3,
+    epochs=100,
+    early_stopping_patience=5,
+    seed=2026,
+)
+
+print(result.nn_hyperparameters)
+print(result.test_metrics)
+```
+
+The default NN search space is `hidden_dim=(16, 64)`, `num_layers=(1, 3)`,
+`dropout=(0.0, 0.3)`, `learning_rate=(1e-4, 1e-2)`,
+`weight_decay=(1e-6, 1e-2)`, and `batch_size` in `{8, 16, 32}`.
+For matched NCC, replace the objective with `MatchedNCCObjective(...)` and pass
+`match_values=match_values`.
+
+### ComponentKL With Fixed Parameters
+
+Use `StudentTrainer` with `ComponentKL` when you want to set `eta`,
+`temperature`, and the student network yourself. `teacher_score` must contain
+one teacher risk score for each target row.
+
+```python
+from compositedistill import ComponentKL, NCCObjective, RiskMLP, StudentTrainer
+
+objective = NCCObjective(n_controls=8)
+model = RiskMLP(
+    input_dim=X_train.shape[1],
+    hidden_dim=32,
+    num_layers=2,
+    dropout=0.10,
+)
+
+trainer = StudentTrainer(
+    base_objective=objective,
+    transfer_method=ComponentKL(eta=2.0, temperature=1.0),
+)
+history = trainer.fit(
+    X_train,
+    event_train,
+    time_train,
+    teacher_score=teacher_score_train,
+    model=model,
+    epochs=50,
+    batch_size=16,
+    learning_rate=1e-3,
+    weight_decay=1e-4,
+)
+metrics = trainer.evaluate(X_test, event_test, time_test)
+```
+
+For matched NCC, pass matching variables to both training and evaluation:
+
+```python
+trainer.fit(..., match_values=match_values_train)
+metrics = trainer.evaluate(..., strata=match_values_test)
+```
+
+### ComponentKL With Optuna Tuning
+
+Use `fit_component_kl_with_optuna_selection()` for the paper-style
+teacher-student workflow. Stage 1 tunes the student NN/optimizer parameters.
+Stage 2 fixes those NN parameters and tunes `eta` and `temperature`.
+
+```python
+from compositedistill import (
+    DistillationHyperparameterSpace,
+    NCCObjective,
+    NNHyperparameterSpace,
+    fit_component_kl_with_optuna_selection,
+)
+
+nn_space = NNHyperparameterSpace(
+    hidden_dim_range=(16, 128),
+    num_layers_range=(1, 3),
+    dropout_range=(0.0, 0.30),
+    learning_rate_range=(1e-4, 1e-2),
+    weight_decay_range=(1e-6, 1e-3),
+    batch_size_choices=(8, 16, 32),
+)
+distill_space = DistillationHyperparameterSpace(
+    eta_range=(0.0, 10.0),
+    temperature_range=(0.5, 5.0),
+)
+
+result = fit_component_kl_with_optuna_selection(
+    NCCObjective(n_controls=8),
+    X,
+    event,
+    time,
+    teacher_score=teacher_score,
+    nn_space=nn_space,
+    distill_space=distill_space,
+    nn_trials=20,
+    distill_trials=20,
+    n_cv_splits=3,
+    epochs=100,
+    early_stopping_patience=5,
+    seed=2026,
+)
+
+print(result.nn_hyperparameters)
+print(result.distillation_hyperparameters)
+print(result.test_metrics)
+```
+
+The default distillation search space is `eta=(0.0, 20.0)` and
+`temperature=(0.1, 10.0)`. Both teacher and student scores are divided by
+`temperature` before local normalization in the ComponentKL loss.
+For matched NCC, replace the objective with `MatchedNCCObjective(...)` and pass
+`match_values=match_values`.
+
 ## Examples
 
 The examples are small smoke runs rather than full paper reproductions. Start
 with [examples/README.md](examples/README.md) for a short walkthrough.
 
 - [00_ncc_target_only_simulation.py](examples/00_ncc_target_only_simulation.py):
-  NCC student trained only from target outcomes. This is the no-teacher
-  baseline.
+  NCC student trained only from target outcomes. This is the minimal no-teacher
+  baseline; use the CLI with `--workflow target_only` for Optuna tuning.
 - [01_matched_ncc_target_only_simulation.py](examples/01_matched_ncc_target_only_simulation.py):
   matched NCC target-only baseline with matched evaluation metrics.
 - [02_ncc_component_kl_simulation.py](examples/02_ncc_component_kl_simulation.py):
@@ -277,8 +483,8 @@ with [examples/README.md](examples/README.md) for a short walkthrough.
   distillation, and fine-tuning.
 - [05_cox_special_case.py](examples/05_cox_special_case.py):
   Cox / DeepSurv-style special case using CoxKL.
-- [06 eta-selection workflow](examples/06_matched_ncc_teacher_student_eta_selection.py):
-  full simulated teacher-student flow with validation-based `eta` selection and
+- [06 Optuna workflow](examples/06_matched_ncc_teacher_student_optuna.py):
+  compact simulated teacher-student flow with two-stage Optuna tuning and
   held-out test metrics.
 
 ## Layout

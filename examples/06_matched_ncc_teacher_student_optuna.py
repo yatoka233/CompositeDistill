@@ -1,16 +1,15 @@
-"""Matched NCC teacher-student workflow with validation-based eta selection.
+"""Matched NCC teacher-student workflow with two-stage Optuna tuning.
 
-This is the most complete public example. It simulates separate source and
-target cohorts, trains a source teacher, evaluates that teacher on target rows,
-selects the ComponentKL weight eta on target validation data, refits the final
-student, and reports held-out test metrics.
+This compact example simulates separate source and target cohorts, tunes and
+trains a source teacher, evaluates that teacher on target rows, then uses the
+paper-style two-stage Optuna flow to tune the target student.
 """
 
 from compositedistill.base_objectives import MatchedNCCObjective
 from compositedistill.simulation import simulate_matched_ncc_survival_data
 from compositedistill.workflows import (
-    fit_component_kl_with_eta_selection,
-    fit_source_teacher,
+    fit_component_kl_with_optuna_selection,
+    fit_source_teacher_with_optuna,
 )
 
 
@@ -22,48 +21,42 @@ def main() -> None:
     target = simulate_matched_ncc_survival_data(300, seed=2026)
 
     objective = MatchedNCCObjective(n_controls=6, match_columns=match_columns)
-    # The teacher is trained only on the source cohort. After this step, the
-    # target workflow needs only the teacher's target-row risk scores.
-    teacher = fit_source_teacher(
+    # The source teacher is tuned on source training folds and uses source
+    # validation rows only for early stopping.
+    teacher_result = fit_source_teacher_with_optuna(
         objective,
         source[feature_columns].to_numpy(),
         source["event"].to_numpy(),
         source["duration"].to_numpy(),
         match_values_source=source[match_columns].to_numpy(),
+        n_trials=1,
+        n_cv_splits=2,
         epochs=1,
-        batch_size=16,
-        learning_rate=1e-3,
+        early_stopping_patience=1,
         seed=2024,
     )
 
     target_X = target[feature_columns].to_numpy()
-    teacher_score = teacher.predict_risk(target_X)
-    # This helper performs target train/validation/test splitting, eta sweep,
-    # final train+validation refit, and held-out test evaluation.
-    result = fit_component_kl_with_eta_selection(
+    teacher_score = teacher_result.teacher.predict_risk(target_X)
+    # Stage 1 tunes NN/optimizer parameters by target-train CV. Stage 2 fixes
+    # those NN parameters and tunes ComponentKL eta and temperature.
+    result = fit_component_kl_with_optuna_selection(
         objective,
         target_X,
         target["event"].to_numpy(),
         target["duration"].to_numpy(),
         teacher_score=teacher_score,
         match_values=target[match_columns].to_numpy(),
-        eta_values=(0.0, 0.5, 1.0, 2.0),
+        nn_trials=1,
+        distill_trials=1,
+        n_cv_splits=2,
         epochs=1,
-        batch_size=16,
-        learning_rate=1e-3,
+        early_stopping_patience=1,
         seed=2026,
     )
 
-    print(
-        "Selected eta="
-        f"{result.selection.best_eta:.2f} by {result.selection.validation_metric}"
-    )
-    for eta, metrics in result.selection.validation_metrics.items():
-        print(
-            f"eta={eta:.2f}: "
-            f"validation stratified predictive deviance="
-            f"{metrics['stratified_predictive_deviance']:.4f}"
-        )
+    print(f"Selected NN params: {result.nn_hyperparameters}")
+    print(f"Selected distillation params: {result.distillation_hyperparameters}")
     print(
         "Held-out test: "
         f"C-index={result.test_metrics['c_index']:.4f}, "

@@ -18,9 +18,14 @@ Recommended reading order:
   fine-tuning.
 - [05_cox_special_case.py](05_cox_special_case.py):
   shows Cox / DeepSurv as the full-risk-set special case.
-- [06 eta-selection workflow](06_matched_ncc_teacher_student_eta_selection.py):
-  runs the closest public analogue of the paper workflow: train a source
-  teacher, score target rows, select `eta`, refit, and test.
+- [06 Optuna workflow](06_matched_ncc_teacher_student_optuna.py):
+  runs the teacher-student workflow with two-stage Optuna tuning: train a source
+  teacher, score target rows, tune the student, and test.
+
+The primary CLI uses the same paper-style two-stage Optuna flow by default.
+Use `--workflow target_only` to run the no-teacher baseline with the same
+train-CV / validation-early-stop / test-evaluation protocol. The smaller
+numbered examples may fix `eta` so they remain easy to read.
 
 ## Shared Data Shape
 
@@ -72,7 +77,7 @@ added. Setting `transfer_method=None` gives the target-only baseline.
 From the repository root:
 
 ```bash
-PYTHONPATH=src python examples/06_matched_ncc_teacher_student_eta_selection.py
+PYTHONPATH=src python examples/06_matched_ncc_teacher_student_optuna.py
 ```
 
 The scripts print compact metrics to stdout. They do not write paper tables or

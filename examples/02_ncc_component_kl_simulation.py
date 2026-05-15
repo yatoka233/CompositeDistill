@@ -28,7 +28,7 @@ def main() -> None:
     trainer = StudentTrainer(
         base_objective=NCCObjective(n_controls=8),
         # eta controls the amount of teacher guidance. Here it is fixed only to
-        # keep the example short; see example 06 for validation-based selection.
+        # keep the example short; use the CLI or example 06 for Optuna tuning.
         transfer_method=ComponentKL(eta=2.0),
     )
     history = trainer.fit(

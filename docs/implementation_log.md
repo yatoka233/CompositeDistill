@@ -98,27 +98,20 @@ This file tracks code-implementation and migration updates for the public `Compo
 - Extended the matched NCC transfer-method comparison smoke example to include fine-tuning.
 - Confirmed matched evaluation includes stratified predictive deviance through `stratified_predictive_deviance`.
 
-### Teacher-Student Workflow And Eta Selection Pass
+### Teacher-Student Workflow Pass
 
 - Installed `pytest` into the existing `syn` environment for local test validation.
 - Added `src/compositedistill/workflows/teacher_student.py` with public helper functions:
   - deterministic train/validation/test split indices;
-  - source-cohort teacher training;
-  - validation-based `eta` selection for `ComponentKL`;
-  - final train+validation refit and held-out test evaluation.
-- Added `examples/06_matched_ncc_teacher_student_eta_selection.py`.
-  - The example trains a simulated matched NCC teacher on source data.
-  - It evaluates the teacher on target units to produce teacher scores.
-  - It selects `eta` using target validation stratified predictive deviance.
-  - It reports held-out test C-index, stratified C-index, and stratified predictive deviance.
-- Added tests for split determinism, NCC eta selection, and matched NCC eta selection.
+  - source-cohort teacher training.
+- Added tests for split determinism and source-teacher training.
 
 ### CLI And README Pass
 
 - Added `scripts/run_teacher_student_simulation.py` as the primary paper-companion CLI.
   - Defaults to a simulated matched NCC teacher-student workflow.
   - Supports an NCC variant through `--objective ncc`.
-  - Selects `eta` on target validation data and reports held-out test metrics.
+  - Uses two-stage Optuna as the public training path.
   - Optionally writes `metrics.json` under `--output-dir`.
 - Rewrote `README.md` around the public companion-code story:
   - scope and non-OPTN release policy;
@@ -140,7 +133,7 @@ This file tracks code-implementation and migration updates for the public `Compo
   - paper motivation and the gap relative to standard distillation;
   - when the code is and is not appropriate to use;
   - expected tabular data format and array inputs;
-  - teacher-student data flow from source teacher training to target eta selection.
+  - teacher-student data flow from source teacher training to target student tuning.
 - Added targeted docstrings and comments in the main workflow files:
   - `StudentTrainer.fit()` now documents required arrays, teacher scores, matching variables, and precomputed strata;
   - `teacher_student.py` documents how source teacher scores flow into target student training;
@@ -153,6 +146,31 @@ This file tracks code-implementation and migration updates for the public `Compo
   `README.md` to illustrate risk-set sampling and eta sensitivity.
 - Replaced the README's numbered data-flow list with a compact two-stream
   diagram showing how source teacher scores join target comparability sets.
+
+### Optuna Two-Stage Tuning Pass
+
+- Added `src/compositedistill/workflows/optuna_tuning.py` with paper-style
+  tuning helpers:
+  - stage 1 selects RiskMLP and optimizer hyperparameters by Optuna CV inside
+    the training split;
+  - stage 2 fixes those NN hyperparameters and selects ComponentKL `eta` and
+    `temperature` by Optuna CV;
+  - the validation split is used for early stopping only;
+  - the test split is held out for final evaluation.
+- Extended `StudentTrainer.fit()` with validation-loss monitoring and early
+  stopping.
+- Updated the teacher-student CLI to use the Optuna workflow directly.
+- Removed the earlier validation-sweep helper so the public API has a single
+  teacher-student tuning path.
+- Added a lightweight Optuna workflow test.
+- Added `fit_target_only_with_optuna_selection()` and `--workflow target_only`
+  so the target-only baseline uses the same train-CV, validation-early-stop,
+  and held-out-test protocol as ComponentKL stage 1.
+- Expanded `README.md` with explicit training recipes for:
+  - target-only students with fixed NN/optimizer parameters;
+  - target-only students with custom Optuna NN search ranges;
+  - ComponentKL students with fixed `eta`, `temperature`, and NN parameters;
+  - ComponentKL students with custom Optuna NN and distillation search ranges.
 
 ## Next Migration Targets
 

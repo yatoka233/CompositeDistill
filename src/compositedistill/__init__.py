@@ -8,11 +8,15 @@ from compositedistill.base_objectives import CoxObjective, MatchedNCCObjective, 
 from compositedistill.models import RiskMLP
 from compositedistill.transfer_methods import ComponentKL, CoxKL, FineTune, MSEDistill
 from compositedistill.workflows import (
+    DistillationHyperparameterSpace,
+    NNHyperparameterSpace,
     StudentTrainer,
-    fit_component_kl_with_eta_selection,
+    fit_component_kl_with_optuna_selection,
     fit_source_teacher,
+    fit_source_teacher_with_optuna,
+    fit_target_only_with_optuna_selection,
     make_train_validation_test_split,
-    select_component_kl_eta,
+    optuna_result_to_dict,
 )
 
 __all__ = [
@@ -25,8 +29,12 @@ __all__ = [
     "CoxKL",
     "RiskMLP",
     "StudentTrainer",
+    "NNHyperparameterSpace",
+    "DistillationHyperparameterSpace",
     "make_train_validation_test_split",
     "fit_source_teacher",
-    "select_component_kl_eta",
-    "fit_component_kl_with_eta_selection",
+    "fit_source_teacher_with_optuna",
+    "fit_target_only_with_optuna_selection",
+    "fit_component_kl_with_optuna_selection",
+    "optuna_result_to_dict",
 ]

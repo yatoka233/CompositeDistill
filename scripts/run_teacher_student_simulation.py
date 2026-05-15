@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import json
 from pathlib import Path
 from typing import Any
@@ -11,15 +12,17 @@ from compositedistill.simulation import (
     simulate_ncc_survival_data,
 )
 from compositedistill.workflows import (
-    fit_component_kl_with_eta_selection,
-    fit_source_teacher,
+    fit_component_kl_with_optuna_selection,
+    fit_source_teacher_with_optuna,
+    fit_target_only_with_optuna_selection,
+    optuna_result_to_dict,
 )
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Run a small simulation teacher-student workflow for the "
+            "Run a small simulation training workflow for the "
             "CompositeDistill paper code."
         )
     )
@@ -29,20 +32,37 @@ def parse_args() -> argparse.Namespace:
         default="matched_ncc",
         help="Student objective used in the simulation.",
     )
-    parser.add_argument("--n-source", type=int, default=300, help="Source cohort size.")
+    parser.add_argument(
+        "--workflow",
+        choices=["component_kl", "target_only"],
+        default="component_kl",
+        help="Run teacher-guided ComponentKL or the target-only baseline.",
+    )
+    parser.add_argument(
+        "--n-source",
+        type=int,
+        default=300,
+        help="Source cohort size for the component_kl workflow.",
+    )
     parser.add_argument("--n-target", type=int, default=240, help="Target cohort size.")
     parser.add_argument("--n-controls", type=int, default=6, help="NCC controls per case.")
+    parser.add_argument("--nn-trials", type=int, default=2)
     parser.add_argument(
-        "--eta-values",
-        default="0,0.5,1,2",
-        help="Comma-separated eta grid selected on target validation data.",
+        "--distill-trials",
+        type=int,
+        default=2,
+        help="Optuna trials for eta and temperature in the component_kl workflow.",
     )
-    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument(
+        "--teacher-nn-trials",
+        type=int,
+        default=2,
+        help="Optuna NN trials for the source teacher in the component_kl workflow.",
+    )
+    parser.add_argument("--cv-splits", type=int, default=2)
+    parser.add_argument("--early-stopping-patience", type=int, default=2)
     parser.add_argument("--teacher-epochs", type=int, default=1)
     parser.add_argument("--student-epochs", type=int, default=1)
-    parser.add_argument("--batch-size", type=int, default=16)
-    parser.add_argument("--learning-rate", type=float, default=1e-3)
-    parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--test-fraction", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=2026)
@@ -62,7 +82,6 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    eta_values = _parse_eta_values(args.eta_values)
     feature_columns = [f"X{i + 1}" for i in range(12)]
     match_columns = ["match_age_group", "match_binary"]
     source_seed = args.seed + 1
@@ -70,77 +89,102 @@ def main() -> None:
     # The CLI intentionally uses simulated data only. It mirrors the paper
     # workflow without requiring OPTN data or private preprocessing scripts.
     if args.objective == "matched_ncc":
-        source = simulate_matched_ncc_survival_data(args.n_source, seed=source_seed)
         target = simulate_matched_ncc_survival_data(args.n_target, seed=args.seed)
         objective = MatchedNCCObjective(
             n_controls=args.n_controls,
             match_columns=match_columns,
         )
-        source_match = source[match_columns].to_numpy()
         target_match = target[match_columns].to_numpy()
+        if args.workflow == "component_kl":
+            source = simulate_matched_ncc_survival_data(args.n_source, seed=source_seed)
+            source_match = source[match_columns].to_numpy()
+        else:
+            source = None
+            source_match = None
     else:
-        source = simulate_ncc_survival_data(args.n_source, seed=source_seed)
         target = simulate_ncc_survival_data(args.n_target, seed=args.seed)
         objective = NCCObjective(n_controls=args.n_controls)
-        source_match = None
         target_match = None
+        if args.workflow == "component_kl":
+            source = simulate_ncc_survival_data(args.n_source, seed=source_seed)
+        else:
+            source = None
+        source_match = None
 
-    source_X = source[feature_columns].to_numpy()
     target_X = target[feature_columns].to_numpy()
-    # Train the teacher on the source cohort, then evaluate the teacher on every
-    # target row. ComponentKL only needs these target-row teacher scores.
-    teacher = fit_source_teacher(
-        objective,
-        source_X,
-        source["event"].to_numpy(),
-        source["duration"].to_numpy(),
-        match_values_source=source_match,
-        epochs=args.teacher_epochs,
-        batch_size=args.batch_size,
-        learning_rate=args.learning_rate,
-        weight_decay=args.weight_decay,
-        seed=source_seed,
-        device=args.device,
-    )
-    teacher_score = teacher.predict_risk(target_X)
-
-    # The helper handles target train/validation/test splitting, eta selection,
-    # final train+validation refit, and held-out test evaluation.
-    result = fit_component_kl_with_eta_selection(
-        objective,
-        target_X,
-        target["event"].to_numpy(),
-        target["duration"].to_numpy(),
-        teacher_score=teacher_score,
-        match_values=target_match,
-        eta_values=eta_values,
-        temperature=args.temperature,
-        validation_fraction=args.validation_fraction,
-        test_fraction=args.test_fraction,
-        epochs=args.student_epochs,
-        batch_size=args.batch_size,
-        learning_rate=args.learning_rate,
-        weight_decay=args.weight_decay,
-        seed=args.seed,
-        device=args.device,
-    )
+    teacher_tuning_payload = None
+    if args.workflow == "component_kl":
+        assert source is not None
+        source_X = source[feature_columns].to_numpy()
+        # Train the teacher on the source cohort, then evaluate the teacher on
+        # every target row. ComponentKL only needs these target-row scores.
+        teacher_result = fit_source_teacher_with_optuna(
+            objective,
+            source_X,
+            source["event"].to_numpy(),
+            source["duration"].to_numpy(),
+            match_values_source=source_match,
+            validation_fraction=args.validation_fraction,
+            n_trials=args.teacher_nn_trials,
+            n_cv_splits=args.cv_splits,
+            epochs=args.teacher_epochs,
+            early_stopping_patience=args.early_stopping_patience,
+            seed=source_seed,
+            device=args.device,
+        )
+        teacher = teacher_result.teacher
+        teacher_tuning_payload = {
+            "nn_hyperparameters": asdict(teacher_result.nn_hyperparameters),
+            "nn_stage": asdict(teacher_result.nn_stage),
+            "split_sizes": {
+                "train": len(teacher_result.split_indices.train),
+                "validation": len(teacher_result.split_indices.validation),
+            },
+        }
+        teacher_score = teacher.predict_risk(target_X)
+        result = fit_component_kl_with_optuna_selection(
+            objective,
+            target_X,
+            target["event"].to_numpy(),
+            target["duration"].to_numpy(),
+            teacher_score=teacher_score,
+            match_values=target_match,
+            validation_fraction=args.validation_fraction,
+            test_fraction=args.test_fraction,
+            nn_trials=args.nn_trials,
+            distill_trials=args.distill_trials,
+            n_cv_splits=args.cv_splits,
+            epochs=args.student_epochs,
+            early_stopping_patience=args.early_stopping_patience,
+            seed=args.seed,
+            device=args.device,
+        )
+    else:
+        result = fit_target_only_with_optuna_selection(
+            objective,
+            target_X,
+            target["event"].to_numpy(),
+            target["duration"].to_numpy(),
+            match_values=target_match,
+            validation_fraction=args.validation_fraction,
+            test_fraction=args.test_fraction,
+            n_trials=args.nn_trials,
+            n_cv_splits=args.cv_splits,
+            epochs=args.student_epochs,
+            early_stopping_patience=args.early_stopping_patience,
+            seed=args.seed,
+            device=args.device,
+        )
 
     payload = {
         "objective": args.objective,
-        "n_source": args.n_source,
+        "workflow": args.workflow,
+        "tuning": "optuna",
+        "n_source": args.n_source if args.workflow == "component_kl" else None,
         "n_target": args.n_target,
         "n_controls": args.n_controls,
-        "eta_values": eta_values,
-        "temperature": args.temperature,
-        "validation_metric": result.selection.validation_metric,
-        "best_eta": result.selection.best_eta,
-        "validation_metrics": result.selection.validation_metrics,
-        "test_metrics": result.test_metrics,
-        "split_sizes": {
-            "train": len(result.split_indices.train),
-            "validation": len(result.split_indices.validation),
-            "test": len(result.split_indices.test),
-        },
+        "teacher_tuning": teacher_tuning_payload,
+        **optuna_result_to_dict(result),
     }
 
     _print_summary(payload)
@@ -151,28 +195,24 @@ def main() -> None:
         print(f"Wrote metrics to {output_path}")
 
 
-def _parse_eta_values(value: str) -> tuple[float, ...]:
-    eta_values = tuple(float(part.strip()) for part in value.split(",") if part.strip())
-    if not eta_values:
-        raise ValueError("--eta-values must include at least one number.")
-    if any(eta < 0 for eta in eta_values):
-        raise ValueError("--eta-values must be non-negative.")
-    return eta_values
-
-
 def _print_summary(payload: dict[str, Any]) -> None:
-    print(
-        f"Objective={payload['objective']} "
-        f"source_n={payload['n_source']} target_n={payload['n_target']} "
-        f"n_controls={payload['n_controls']}"
-    )
-    print(
-        f"Selected eta={payload['best_eta']:.4g} "
-        f"by {payload['validation_metric']}"
-    )
-    for eta, metrics in payload["validation_metrics"].items():
-        metric = metrics[payload["validation_metric"]]
-        print(f"eta={eta:.4g}: validation {payload['validation_metric']}={metric:.4f}")
+    summary_parts = [
+        f"Objective={payload['objective']}",
+        f"workflow={payload['workflow']}",
+        f"tuning={payload['tuning']}",
+    ]
+    if payload["n_source"] is not None:
+        summary_parts.append(f"source_n={payload['n_source']}")
+    summary_parts.extend([
+        f"target_n={payload['n_target']}",
+        f"n_controls={payload['n_controls']}",
+    ])
+    print(" ".join(summary_parts))
+    nn_params = payload["nn_hyperparameters"]
+    print(f"Best NN params: {nn_params}")
+    if "distillation_hyperparameters" in payload:
+        distill_params = payload["distillation_hyperparameters"]
+        print(f"Best distillation params: {distill_params}")
 
     metric_parts = [
         f"{name}={value:.4f}"
