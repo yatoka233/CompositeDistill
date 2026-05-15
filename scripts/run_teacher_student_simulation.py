@@ -12,10 +12,11 @@ from compositedistill.simulation import (
     simulate_ncc_survival_data,
 )
 from compositedistill.workflows import (
+    evaluate_fit_on_split,
     fit_component_kl_with_optuna_selection,
     fit_source_teacher_with_optuna,
     fit_target_only_with_optuna_selection,
-    optuna_result_to_dict,
+    optuna_fit_to_dict,
 )
 
 
@@ -112,13 +113,15 @@ def main() -> None:
         source_match = None
 
     target_X = target[feature_columns].to_numpy()
+    target_event = target["event"].to_numpy()
+    target_time = target["duration"].to_numpy()
     teacher_tuning_payload = None
     if args.workflow == "component_kl":
         assert source is not None
         source_X = source[feature_columns].to_numpy()
         # Train the teacher on the source cohort, then evaluate the teacher on
         # every target row. ComponentKL only needs these target-row scores.
-        teacher_result = fit_source_teacher_with_optuna(
+        teacher_fit = fit_source_teacher_with_optuna(
             objective,
             source_X,
             source["event"].to_numpy(),
@@ -132,21 +135,21 @@ def main() -> None:
             seed=source_seed,
             device=args.device,
         )
-        teacher = teacher_result.teacher
+        teacher = teacher_fit.teacher
         teacher_tuning_payload = {
-            "nn_hyperparameters": asdict(teacher_result.nn_hyperparameters),
-            "nn_stage": asdict(teacher_result.nn_stage),
+            "nn_hyperparameters": asdict(teacher_fit.nn_hyperparameters),
+            "nn_stage": asdict(teacher_fit.nn_stage),
             "split_sizes": {
-                "train": len(teacher_result.split_indices.train),
-                "validation": len(teacher_result.split_indices.validation),
+                "train": len(teacher_fit.split_indices.train),
+                "validation": len(teacher_fit.split_indices.validation),
             },
         }
         teacher_score = teacher.predict_risk(target_X)
-        result = fit_component_kl_with_optuna_selection(
+        student_fit = fit_component_kl_with_optuna_selection(
             objective,
             target_X,
-            target["event"].to_numpy(),
-            target["duration"].to_numpy(),
+            target_event,
+            target_time,
             teacher_score=teacher_score,
             match_values=target_match,
             validation_fraction=args.validation_fraction,
@@ -160,11 +163,11 @@ def main() -> None:
             device=args.device,
         )
     else:
-        result = fit_target_only_with_optuna_selection(
+        student_fit = fit_target_only_with_optuna_selection(
             objective,
             target_X,
-            target["event"].to_numpy(),
-            target["duration"].to_numpy(),
+            target_event,
+            target_time,
             match_values=target_match,
             validation_fraction=args.validation_fraction,
             test_fraction=args.test_fraction,
@@ -176,6 +179,13 @@ def main() -> None:
             device=args.device,
         )
 
+    test_metrics = evaluate_fit_on_split(
+        student_fit,
+        target_X,
+        target_event,
+        target_time,
+        match_values=target_match,
+    )
     payload = {
         "objective": args.objective,
         "workflow": args.workflow,
@@ -184,7 +194,8 @@ def main() -> None:
         "n_target": args.n_target,
         "n_controls": args.n_controls,
         "teacher_tuning": teacher_tuning_payload,
-        **optuna_result_to_dict(result),
+        "test_metrics": test_metrics,
+        **optuna_fit_to_dict(student_fit),
     }
 
     _print_summary(payload)

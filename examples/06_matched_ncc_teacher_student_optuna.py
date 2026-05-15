@@ -8,6 +8,7 @@ paper-style two-stage Optuna flow to tune the target student.
 from compositedistill.base_objectives import MatchedNCCObjective
 from compositedistill.simulation import simulate_matched_ncc_survival_data
 from compositedistill.workflows import (
+    evaluate_fit_on_split,
     fit_component_kl_with_optuna_selection,
     fit_source_teacher_with_optuna,
 )
@@ -23,7 +24,7 @@ def main() -> None:
     objective = MatchedNCCObjective(n_controls=6, match_columns=match_columns)
     # The source teacher is tuned on source training folds and uses source
     # validation rows only for early stopping.
-    teacher_result = fit_source_teacher_with_optuna(
+    teacher_fit = fit_source_teacher_with_optuna(
         objective,
         source[feature_columns].to_numpy(),
         source["event"].to_numpy(),
@@ -37,16 +38,19 @@ def main() -> None:
     )
 
     target_X = target[feature_columns].to_numpy()
-    teacher_score = teacher_result.teacher.predict_risk(target_X)
+    target_event = target["event"].to_numpy()
+    target_time = target["duration"].to_numpy()
+    target_match = target[match_columns].to_numpy()
+    teacher_score = teacher_fit.teacher.predict_risk(target_X)
     # Stage 1 tunes NN/optimizer parameters by target-train CV. Stage 2 fixes
     # those NN parameters and tunes ComponentKL eta and temperature.
-    result = fit_component_kl_with_optuna_selection(
+    student_fit = fit_component_kl_with_optuna_selection(
         objective,
         target_X,
-        target["event"].to_numpy(),
-        target["duration"].to_numpy(),
+        target_event,
+        target_time,
         teacher_score=teacher_score,
-        match_values=target[match_columns].to_numpy(),
+        match_values=target_match,
         nn_trials=1,
         distill_trials=1,
         n_cv_splits=2,
@@ -54,15 +58,22 @@ def main() -> None:
         early_stopping_patience=1,
         seed=2026,
     )
+    test_metrics = evaluate_fit_on_split(
+        student_fit,
+        target_X,
+        target_event,
+        target_time,
+        match_values=target_match,
+    )
 
-    print(f"Selected NN params: {result.nn_hyperparameters}")
-    print(f"Selected distillation params: {result.distillation_hyperparameters}")
+    print(f"Selected NN params: {student_fit.nn_hyperparameters}")
+    print(f"Selected distillation params: {student_fit.distillation_hyperparameters}")
     print(
         "Held-out test: "
-        f"C-index={result.test_metrics['c_index']:.4f}, "
-        f"stratified C-index={result.test_metrics['stratified_c_index']:.4f}, "
+        f"C-index={test_metrics['c_index']:.4f}, "
+        f"stratified C-index={test_metrics['stratified_c_index']:.4f}, "
         f"stratified predictive deviance="
-        f"{result.test_metrics['stratified_predictive_deviance']:.4f}"
+        f"{test_metrics['stratified_predictive_deviance']:.4f}"
     )
 
 

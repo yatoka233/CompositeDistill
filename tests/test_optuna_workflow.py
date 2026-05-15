@@ -3,6 +3,7 @@ from compositedistill.simulation import simulate_ncc_survival_data, simulated_te
 from compositedistill.workflows import (
     DistillationHyperparameterSpace,
     NNHyperparameterSpace,
+    evaluate_fit_on_split,
     fit_component_kl_with_optuna_selection,
     fit_target_only_with_optuna_selection,
 )
@@ -14,7 +15,7 @@ def test_component_kl_two_stage_optuna_workflow_runs_for_ncc():
     X = data[feature_columns].to_numpy()
     teacher_score = simulated_teacher_risk_score(X)
 
-    result = fit_component_kl_with_optuna_selection(
+    student_fit = fit_component_kl_with_optuna_selection(
         NCCObjective(n_controls=2),
         X,
         data["event"].to_numpy(),
@@ -41,11 +42,18 @@ def test_component_kl_two_stage_optuna_workflow_runs_for_ncc():
         device="cpu",
     )
 
-    assert result.nn_stage.trials
-    assert result.distillation_stage.trials
-    assert 0.0 <= result.distillation_hyperparameters.eta <= 1.0
-    assert 0.5 <= result.distillation_hyperparameters.temperature <= 2.0
-    assert "predictive_deviance" in result.test_metrics
+    assert student_fit.nn_stage.trials
+    assert student_fit.distillation_stage.trials
+    assert 0.0 <= student_fit.distillation_hyperparameters.eta <= 1.0
+    assert 0.5 <= student_fit.distillation_hyperparameters.temperature <= 2.0
+    assert not hasattr(student_fit, "test_metrics")
+    metrics = evaluate_fit_on_split(
+        student_fit,
+        X,
+        data["event"].to_numpy(),
+        data["duration"].to_numpy(),
+    )
+    assert "predictive_deviance" in metrics
 
 
 def test_target_only_optuna_workflow_runs_for_ncc_without_teacher():
@@ -53,7 +61,7 @@ def test_target_only_optuna_workflow_runs_for_ncc_without_teacher():
     feature_columns = [column for column in data.columns if column.startswith("X")]
     X = data[feature_columns].to_numpy()
 
-    result = fit_target_only_with_optuna_selection(
+    student_fit = fit_target_only_with_optuna_selection(
         NCCObjective(n_controls=2),
         X,
         data["event"].to_numpy(),
@@ -74,6 +82,13 @@ def test_target_only_optuna_workflow_runs_for_ncc_without_teacher():
         device="cpu",
     )
 
-    assert result.nn_stage.trials
-    assert result.final_trainer.transfer_method is None
-    assert "predictive_deviance" in result.test_metrics
+    assert student_fit.nn_stage.trials
+    assert student_fit.final_trainer.transfer_method is None
+    assert not hasattr(student_fit, "test_metrics")
+    metrics = evaluate_fit_on_split(
+        student_fit,
+        X,
+        data["event"].to_numpy(),
+        data["duration"].to_numpy(),
+    )
+    assert "predictive_deviance" in metrics

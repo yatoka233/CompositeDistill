@@ -24,12 +24,11 @@ class SplitIndices:
 
 
 @dataclass
-class ComponentKLWorkflowResult:
-    """Result of a teacher-guided ComponentKL workflow."""
+class ComponentKLFit:
+    """Fitted teacher-guided ComponentKL student and its target split."""
 
     split_indices: SplitIndices
     final_trainer: StudentTrainer
-    test_metrics: dict[str, float]
 
 
 def make_train_validation_test_split(

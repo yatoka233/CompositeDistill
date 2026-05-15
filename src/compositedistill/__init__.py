@@ -11,12 +11,13 @@ from compositedistill.workflows import (
     DistillationHyperparameterSpace,
     NNHyperparameterSpace,
     StudentTrainer,
+    evaluate_fit_on_split,
     fit_component_kl_with_optuna_selection,
     fit_source_teacher,
     fit_source_teacher_with_optuna,
     fit_target_only_with_optuna_selection,
     make_train_validation_test_split,
-    optuna_result_to_dict,
+    optuna_fit_to_dict,
 )
 
 __all__ = [
@@ -31,10 +32,11 @@ __all__ = [
     "StudentTrainer",
     "NNHyperparameterSpace",
     "DistillationHyperparameterSpace",
+    "evaluate_fit_on_split",
     "make_train_validation_test_split",
     "fit_source_teacher",
     "fit_source_teacher_with_optuna",
     "fit_target_only_with_optuna_selection",
     "fit_component_kl_with_optuna_selection",
-    "optuna_result_to_dict",
+    "optuna_fit_to_dict",
 ]

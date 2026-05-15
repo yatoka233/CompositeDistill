@@ -326,13 +326,16 @@ For matched NCC, use `MatchedNCCObjective(...)` and pass `match_values=...` to
 
 Use `fit_target_only_with_optuna_selection()` when the target-only baseline
 should use the same split protocol as the distillation workflow: Optuna CV
-inside target train, target validation only for early stopping, and target test
-only for final evaluation.
+inside target train, target validation only for early stopping, and the target
+test split is kept untouched by the fit helper. Evaluate the stored test split
+explicitly after model selection. The trained student model is stored at
+`student_fit.final_trainer.model`.
 
 ```python
 from compositedistill import (
     NCCObjective,
     NNHyperparameterSpace,
+    evaluate_fit_on_split,
     fit_target_only_with_optuna_selection,
 )
 
@@ -345,7 +348,7 @@ nn_space = NNHyperparameterSpace(
     batch_size_choices=(8, 16, 32),
 )
 
-result = fit_target_only_with_optuna_selection(
+student_fit = fit_target_only_with_optuna_selection(
     NCCObjective(n_controls=8),
     X,
     event,
@@ -357,16 +360,17 @@ result = fit_target_only_with_optuna_selection(
     early_stopping_patience=5,
     seed=2026,
 )
+test_metrics = evaluate_fit_on_split(student_fit, X, event, time)
 
-print(result.nn_hyperparameters)
-print(result.test_metrics)
+print(student_fit.nn_hyperparameters)
+print(test_metrics)
 ```
 
 The default NN search space is `hidden_dim=(16, 64)`, `num_layers=(1, 3)`,
 `dropout=(0.0, 0.3)`, `learning_rate=(1e-4, 1e-2)`,
 `weight_decay=(1e-6, 1e-2)`, and `batch_size` in `{8, 16, 32}`.
 For matched NCC, replace the objective with `MatchedNCCObjective(...)` and pass
-`match_values=match_values`.
+`match_values=match_values` to the fit helper and `evaluate_fit_on_split()`.
 
 ### ComponentKL With Fixed Parameters
 
@@ -414,13 +418,17 @@ metrics = trainer.evaluate(..., strata=match_values_test)
 
 Use `fit_component_kl_with_optuna_selection()` for the paper-style
 teacher-student workflow. Stage 1 tunes the student NN/optimizer parameters.
-Stage 2 fixes those NN parameters and tunes `eta` and `temperature`.
+Stage 2 fixes those NN parameters and tunes `eta` and `temperature`. The
+returned fit object contains the final fitted student; held-out test evaluation
+is an explicit follow-up step. The trained student model is stored at
+`student_fit.final_trainer.model`.
 
 ```python
 from compositedistill import (
     DistillationHyperparameterSpace,
     NCCObjective,
     NNHyperparameterSpace,
+    evaluate_fit_on_split,
     fit_component_kl_with_optuna_selection,
 )
 
@@ -437,7 +445,7 @@ distill_space = DistillationHyperparameterSpace(
     temperature_range=(0.5, 5.0),
 )
 
-result = fit_component_kl_with_optuna_selection(
+student_fit = fit_component_kl_with_optuna_selection(
     NCCObjective(n_controls=8),
     X,
     event,
@@ -452,17 +460,18 @@ result = fit_component_kl_with_optuna_selection(
     early_stopping_patience=5,
     seed=2026,
 )
+test_metrics = evaluate_fit_on_split(student_fit, X, event, time)
 
-print(result.nn_hyperparameters)
-print(result.distillation_hyperparameters)
-print(result.test_metrics)
+print(student_fit.nn_hyperparameters)
+print(student_fit.distillation_hyperparameters)
+print(test_metrics)
 ```
 
 The default distillation search space is `eta=(0.0, 20.0)` and
 `temperature=(0.1, 10.0)`. Both teacher and student scores are divided by
 `temperature` before local normalization in the ComponentKL loss.
 For matched NCC, replace the objective with `MatchedNCCObjective(...)` and pass
-`match_values=match_values`.
+`match_values=match_values` to the fit helper and `evaluate_fit_on_split()`.
 
 ## Examples
 

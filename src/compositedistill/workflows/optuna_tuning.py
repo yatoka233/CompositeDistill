@@ -12,7 +12,7 @@ from compositedistill.models import RiskMLP
 from compositedistill.transfer_methods import ComponentKL
 from compositedistill.workflows.student import StudentTrainer
 from compositedistill.workflows.teacher_student import (
-    ComponentKLWorkflowResult,
+    ComponentKLFit,
     SplitIndices,
     make_train_validation_test_split,
 )
@@ -67,7 +67,7 @@ class DistillationHyperparameterSpace:
 
 
 @dataclass
-class OptunaStageResult:
+class OptunaStageSummary:
     """Summary for one Optuna optimization stage."""
 
     best_value: float
@@ -76,8 +76,8 @@ class OptunaStageResult:
 
 
 @dataclass
-class OptunaComponentKLWorkflowResult(ComponentKLWorkflowResult):
-    """Paper-style two-stage Optuna result.
+class OptunaComponentKLFit(ComponentKLFit):
+    """Paper-style two-stage Optuna fit artifact.
 
     Stage 1 selects neural-network and optimizer parameters. Stage 2 fixes those
     parameters and selects the ComponentKL transfer hyperparameters.
@@ -85,28 +85,27 @@ class OptunaComponentKLWorkflowResult(ComponentKLWorkflowResult):
 
     nn_hyperparameters: NNHyperparameters
     distillation_hyperparameters: DistillationHyperparameters
-    nn_stage: OptunaStageResult
-    distillation_stage: OptunaStageResult
+    nn_stage: OptunaStageSummary
+    distillation_stage: OptunaStageSummary
 
 
 @dataclass
-class TargetOnlyOptunaResult:
-    """Target-only student result from the same stage-1 Optuna protocol."""
+class TargetOnlyOptunaFit:
+    """Target-only student fit artifact from the stage-1 Optuna protocol."""
 
     split_indices: SplitIndices
     nn_hyperparameters: NNHyperparameters
-    nn_stage: OptunaStageResult
+    nn_stage: OptunaStageSummary
     final_trainer: StudentTrainer
-    test_metrics: dict[str, float]
 
 
 @dataclass
-class SourceTeacherOptunaResult:
+class SourceTeacherOptunaFit:
     """Source teacher plus its stage-1 NN tuning summary."""
 
     split_indices: TrainValidationSplit
     nn_hyperparameters: NNHyperparameters
-    nn_stage: OptunaStageResult
+    nn_stage: OptunaStageSummary
     teacher: StudentTrainer
 
 
@@ -156,7 +155,7 @@ def fit_source_teacher_with_optuna(
     early_stopping_patience: int = 5,
     seed: int = 42,
     device: str | None = None,
-) -> SourceTeacherOptunaResult:
+) -> SourceTeacherOptunaFit:
     """Tune and fit a source teacher with stage-1 NN Optuna search."""
 
     X_source = np.asarray(X_source, dtype=np.float32)
@@ -214,7 +213,7 @@ def fit_source_teacher_with_optuna(
         seed=seed + 100_000,
     )
 
-    return SourceTeacherOptunaResult(
+    return SourceTeacherOptunaFit(
         split_indices=split,
         nn_hyperparameters=nn_params,
         nn_stage=nn_stage,
@@ -240,13 +239,13 @@ def fit_target_only_with_optuna_selection(
     early_stopping_patience: int = 5,
     seed: int = 42,
     device: str | None = None,
-) -> TargetOnlyOptunaResult:
+) -> TargetOnlyOptunaFit:
     """Tune and fit a target-only student.
 
     This is the baseline analogue of ComponentKL stage 1: Optuna scores NN and
     optimizer parameters by cross-validation inside the target training split.
     The target validation split is used only for early stopping, and the test
-    split is held out until final evaluation.
+    split is returned for an explicit final evaluation by the caller.
     """
 
     X = np.asarray(X, dtype=np.float32)
@@ -301,19 +300,11 @@ def fit_target_only_with_optuna_selection(
         early_stopping_patience=early_stopping_patience,
         seed=seed + 20_000,
     )
-    test_metrics = final_trainer.evaluate(
-        X[splits.test],
-        event[splits.test],
-        time[splits.test],
-        strata=_take(match_values, splits.test),
-    )
-
-    return TargetOnlyOptunaResult(
+    return TargetOnlyOptunaFit(
         split_indices=splits,
         nn_hyperparameters=nn_params,
         nn_stage=nn_stage,
         final_trainer=final_trainer,
-        test_metrics=test_metrics,
     )
 
 
@@ -338,13 +329,13 @@ def fit_component_kl_with_optuna_selection(
     early_stopping_patience: int = 5,
     seed: int = 42,
     device: str | None = None,
-) -> OptunaComponentKLWorkflowResult:
+) -> OptunaComponentKLFit:
     """Run the paper-style two-stage Optuna tuning workflow.
 
     Target rows are split into train/validation/test. Optuna scores each trial
     by cross-validation inside the train split. The validation split is used only
     as the early-stopping set for trial fits and the final fit. The test split is
-    held out until the final evaluation.
+    returned for an explicit final evaluation by the caller.
     """
 
     X = np.asarray(X, dtype=np.float32)
@@ -429,21 +420,51 @@ def fit_component_kl_with_optuna_selection(
         early_stopping_patience=early_stopping_patience,
         seed=seed + 20_000,
     )
-    test_metrics = final_trainer.evaluate(
-        X[splits.test],
-        event[splits.test],
-        time[splits.test],
-        strata=_take(match_values, splits.test),
-    )
-
-    return OptunaComponentKLWorkflowResult(
+    return OptunaComponentKLFit(
         split_indices=splits,
         final_trainer=final_trainer,
-        test_metrics=test_metrics,
         nn_hyperparameters=nn_params,
         distillation_hyperparameters=distill_params,
         nn_stage=nn_stage,
         distillation_stage=distill_stage,
+    )
+
+
+def evaluate_fit_on_split(
+    fit: ComponentKLFit | TargetOnlyOptunaFit,
+    X: np.ndarray,
+    event: np.ndarray,
+    time: np.ndarray,
+    *,
+    split: str = "test",
+    match_values: np.ndarray | None = None,
+) -> dict[str, float]:
+    """Evaluate a fitted workflow artifact on one stored target split.
+
+    The Optuna fit helpers intentionally do not evaluate the held-out test set.
+    Call this function after model selection when you are ready to report final
+    metrics.
+    """
+
+    if split not in {"train", "validation", "test"}:
+        raise ValueError("split must be one of: train, validation, test.")
+
+    X = np.asarray(X, dtype=np.float32)
+    event = np.asarray(event)
+    time = np.asarray(time)
+    if not (X.shape[0] == event.shape[0] == time.shape[0]):
+        raise ValueError("X, event, and time must have the same row count.")
+    if match_values is not None:
+        match_values = np.asarray(match_values)
+        if match_values.shape[0] != X.shape[0]:
+            raise ValueError("match_values must have the same row count as X.")
+
+    indices = getattr(fit.split_indices, split)
+    return fit.final_trainer.evaluate(
+        X[indices],
+        event[indices],
+        time[indices],
+        strata=_take(match_values, indices),
     )
 
 
@@ -465,7 +486,7 @@ def _tune_nn_hyperparameters(
     early_stopping_patience: int,
     seed: int,
     device: str | None,
-) -> tuple[NNHyperparameters, OptunaStageResult]:
+) -> tuple[NNHyperparameters, OptunaStageSummary]:
     if n_trials < 1:
         raise ValueError("n_trials must be at least 1.")
     sampler = optuna.samplers.TPESampler(seed=seed)
@@ -495,7 +516,7 @@ def _tune_nn_hyperparameters(
 
     study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
     best_params = _nn_params_from_dict(study.best_params)
-    return best_params, _stage_result(study)
+    return best_params, _stage_summary(study)
 
 
 def _tune_distillation_hyperparameters(
@@ -517,7 +538,7 @@ def _tune_distillation_hyperparameters(
     early_stopping_patience: int,
     seed: int,
     device: str | None,
-) -> tuple[DistillationHyperparameters, OptunaStageResult]:
+) -> tuple[DistillationHyperparameters, OptunaStageSummary]:
     if n_trials < 1:
         raise ValueError("n_trials must be at least 1.")
     sampler = optuna.samplers.TPESampler(seed=seed)
@@ -553,7 +574,7 @@ def _tune_distillation_hyperparameters(
         eta=float(study.best_params["eta"]),
         temperature=float(study.best_params["temperature"]),
     )
-    return best_params, _stage_result(study)
+    return best_params, _stage_summary(study)
 
 
 def _cross_validated_score(
@@ -715,8 +736,8 @@ def _take(values: np.ndarray | None, indices: np.ndarray) -> np.ndarray | None:
     return np.asarray(values)[indices]
 
 
-def _stage_result(study: optuna.Study) -> OptunaStageResult:
-    return OptunaStageResult(
+def _stage_summary(study: optuna.Study) -> OptunaStageSummary:
+    return OptunaStageSummary(
         best_value=float(study.best_value),
         best_params=dict(study.best_params),
         trials=[
@@ -731,22 +752,21 @@ def _stage_result(study: optuna.Study) -> OptunaStageResult:
     )
 
 
-def optuna_result_to_dict(
-    result: OptunaComponentKLWorkflowResult | TargetOnlyOptunaResult,
+def optuna_fit_to_dict(
+    fit: OptunaComponentKLFit | TargetOnlyOptunaFit,
 ) -> dict[str, Any]:
-    """Return a JSON-serializable summary for CLI output."""
+    """Return a JSON-serializable fit summary for CLI output."""
 
     payload = {
         "split_indices": {
-            "train": result.split_indices.train.tolist(),
-            "validation": result.split_indices.validation.tolist(),
-            "test": result.split_indices.test.tolist(),
+            "train": fit.split_indices.train.tolist(),
+            "validation": fit.split_indices.validation.tolist(),
+            "test": fit.split_indices.test.tolist(),
         },
-        "nn_hyperparameters": asdict(result.nn_hyperparameters),
-        "nn_stage": asdict(result.nn_stage),
-        "test_metrics": result.test_metrics,
+        "nn_hyperparameters": asdict(fit.nn_hyperparameters),
+        "nn_stage": asdict(fit.nn_stage),
     }
-    if isinstance(result, OptunaComponentKLWorkflowResult):
-        payload["distillation_hyperparameters"] = asdict(result.distillation_hyperparameters)
-        payload["distillation_stage"] = asdict(result.distillation_stage)
+    if isinstance(fit, OptunaComponentKLFit):
+        payload["distillation_hyperparameters"] = asdict(fit.distillation_hyperparameters)
+        payload["distillation_stage"] = asdict(fit.distillation_stage)
     return payload

@@ -166,6 +166,10 @@ This file tracks code-implementation and migration updates for the public `Compo
 - Added `fit_target_only_with_optuna_selection()` and `--workflow target_only`
   so the target-only baseline uses the same train-CV, validation-early-stop,
   and held-out-test protocol as ComponentKL stage 1.
+- Removed implicit test-set evaluation from the Python Optuna fit helpers.
+  They now return a `*Fit` object with the fitted trainer and split indices;
+  callers use
+  `evaluate_fit_on_split()` when they are ready to report held-out metrics.
 - Expanded `README.md` with explicit training recipes for:
   - target-only students with fixed NN/optimizer parameters;
   - target-only students with custom Optuna NN search ranges;
