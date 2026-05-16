@@ -22,7 +22,8 @@ When `temperature` is used with component-wise KL, both the teacher and student
 scores are scaled before local normalization.
 
 `eta = 0` recovers target-only training. Larger values increase teacher
-guidance and should be tuned on target data without using the held-out test set.
+guidance and should be tuned on target fit data without using the held-out test
+cohort.
 
 Fine-tuning is implemented as an initialization baseline: compatible shared
 parameters are copied from a teacher model into the student, and the student is
@@ -30,14 +31,15 @@ then trained with the target base objective. This is useful when teacher and
 student input layers differ because the teacher has more features than the
 student.
 
-The public workflow helpers use the same target split protocol. The target-only
-baseline selects neural-network and optimizer parameters by Optuna
-cross-validation inside the target training split, then fits the final
-target-only student with the target validation split used only for early
-stopping. The ComponentKL workflow adds a second Optuna stage: after fixing
-those neural-network parameters, it selects `eta` and `temperature` by another
-cross-validation search inside the target training split. In both workflows,
-the target test split is used only for final evaluation.
+The public workflow helpers use the same fit protocol. The target-only baseline
+selects neural-network and optimizer parameters by Optuna cross-validation
+inside the fit cohort's training split, then fits the final target-only student
+with the fit-validation split used only for early stopping. The ComponentKL
+workflow adds a second Optuna stage: after fixing those neural-network
+parameters, it selects `eta` and `temperature` by another cross-validation
+search inside the fit cohort's training split. In both workflows, test data is
+held out before calling the fit helper and is passed separately to
+`evaluate_fit()`.
 
 The broad paper theory applies to locally normalized composite likelihoods, but
 this release focuses on the implemented and paper-central cases: NCC and

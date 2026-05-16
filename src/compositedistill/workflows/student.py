@@ -13,6 +13,8 @@ from compositedistill.base_objectives.losses import component_partial_likelihood
 from compositedistill.datasets import StratumDataset, SurvivalDataset, stratum_collate
 from compositedistill.evaluation import (
     concordance_index,
+    integrated_brier_score_from_risk,
+    mean_auc,
     predictive_deviance,
     stratified_concordance_index,
     stratified_predictive_deviance,
@@ -147,7 +149,7 @@ class StudentTrainer:
             strata_indices,
             seed,
         )
-        loader = self._build_loader(dataset, batch_size)
+        loader = self._build_loader(dataset, batch_size, allow_empty=False, shuffle=True)
         validation_loader = None
         if validation_data is not None:
             X_validation, event_validation, time_validation = validation_data
@@ -166,7 +168,12 @@ class StudentTrainer:
                 strata_indices_validation,
                 seed + 10_000,
             )
-            validation_loader = self._build_loader(validation_dataset, batch_size)
+            validation_loader = self._build_loader(
+                validation_dataset,
+                batch_size,
+                allow_empty=True,
+                shuffle=False,
+            )
 
         self.model = model if model is not None else RiskMLP(input_dim=X.shape[1])
         if is_finetune:
@@ -257,6 +264,7 @@ class StudentTrainer:
         time: np.ndarray,
         *,
         strata: np.ndarray | None = None,
+        include_time_metrics: bool = False,
     ) -> dict[str, float]:
         """Evaluate fitted risk scores with lightweight survival metrics.
 
@@ -282,6 +290,14 @@ class StudentTrainer:
                 time,
                 risk,
                 strata,
+            )
+        if include_time_metrics:
+            metrics["mean_auc"] = _safe_metric(mean_auc, event, time, risk)
+            metrics["integrated_brier_score"] = _safe_metric(
+                integrated_brier_score_from_risk,
+                event,
+                time,
+                risk,
             )
         return metrics
 
@@ -335,15 +351,24 @@ class StudentTrainer:
 
         raise TypeError(f"Unsupported base objective: {self.base_objective!r}")
 
-    def _build_loader(self, dataset, batch_size: int):
+    def _build_loader(
+        self,
+        dataset,
+        batch_size: int,
+        *,
+        allow_empty: bool = False,
+        shuffle: bool = True,
+    ):
+        if len(dataset) == 0 and not allow_empty:
+            raise ValueError("The objective produced no comparable training components.")
         if isinstance(dataset, StratumDataset):
             return DataLoader(
                 dataset,
                 batch_size=batch_size,
-                shuffle=True,
+                shuffle=shuffle and len(dataset) > 0,
                 collate_fn=stratum_collate,
             )
-        return DataLoader(dataset, batch_size=len(dataset), shuffle=False)
+        return DataLoader(dataset, batch_size=max(len(dataset), 1), shuffle=False)
 
     def _batch_loss(self, batch) -> torch.Tensor:
         if isinstance(batch[0], list):
@@ -434,6 +459,13 @@ def _set_seed(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+def _safe_metric(metric_fn, *args) -> float:
+    try:
+        return float(metric_fn(*args))
+    except ValueError:
+        return float("nan")
 
 
 def _copy_compatible_parameters(

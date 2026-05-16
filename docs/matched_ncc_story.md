@@ -17,9 +17,9 @@ The workflow is:
    stratified C-index and stratified predictive deviance.
 
 For the main teacher-guided workflow, `eta` and `temperature` are selected by
-Optuna cross-validation inside the target training split, while the target
-validation split is reserved for early stopping and the target test split is
-used only once for final evaluation.
+Optuna cross-validation inside the target fit cohort's training split, while
+the fit-validation split is reserved for early stopping. The target test cohort
+is held out before fitting and used only once for final evaluation.
 
 Implementation detail: matched NCC reuses `component_partial_likelihood_loss()`
 inside each matched sampled risk set. The matching variables affect which

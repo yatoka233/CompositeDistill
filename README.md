@@ -91,9 +91,9 @@ The release code separates two choices:
 
 The distillation weight `eta` controls how strongly the teacher guides the
 student. The main CLI tunes `eta` together with `temperature` by Optuna
-cross-validation inside the target training split, while keeping the target
-validation split for early stopping and the target test split for final
-evaluation. Teacher signal can help or hurt depending on source-target
+cross-validation inside the target fit cohort, while keeping a fit-validation
+split only for early stopping. Held-out test data is supplied separately for
+final evaluation. Teacher signal can help or hurt depending on source-target
 alignment, so `eta` should not be treated as a fixed universal constant.
 
 <p align="center">
@@ -177,52 +177,51 @@ time = data["duration"].to_numpy()
 match_values = data[match_columns].to_numpy()  # only for matched NCC
 ```
 
-For component-wise KL, the teacher must provide one risk score per target row:
+For component-wise KL, the teacher must provide one risk score per fit row:
 
 ```python
-teacher_score = teacher.predict_risk(X)
+teacher_score_fit = teacher.predict_risk(X_fit)
 ```
 
 ## Data Flow
 
-The workflow has two streams that meet only when training the student:
+The workflow separates fitting from external evaluation:
 
 ```text
-Source cohort                         Target cohort
-features, time, event                 features, time, event, match variables
-      |                                      |
-      v                                      v
-Fit source teacher                  Split target train / validation / test
-      |                                      |
-      v                                      v
-Score the target rows               Stage 1 Optuna CV on target train
-      |                              choose NN / optimizer parameters
-      |                                      |
-      |                                      v
-      |                              Stage 2 Optuna CV on target train
-      |                              choose eta and temperature
-      |                                      |
-      +--------------------+-----------------+
-                           v
-               Fit final ComponentKL student
-                 on target train only
-                           |
-                           v
-             Use target validation for early stopping
-                           |
-                           v
-              Report held-out target test metrics
+Source cohort                  Target fit cohort                  External test cohort
+features, time, event          features, time, event              features, time, event
+      |                               |                                  |
+      v                               v                                  |
+Fit source teacher           Split into train / validation              |
+      |                               |                                  |
+      v                               v                                  |
+Score target fit rows        Stage 1 Optuna CV on fit-train             |
+      |                       choose NN / optimizer parameters           |
+      |                               |                                  |
+      |                               v                                  |
+      |                       Stage 2 Optuna CV on fit-train             |
+      |                       choose eta and temperature                 |
+      |                               |                                  |
+      +-------------+-----------------+                                  |
+                    v                                                    |
+        Fit final ComponentKL student on fit-train                       |
+                    |                                                    |
+                    v                                                    |
+        Use fit-validation for early stopping                            |
+                    |                                                    |
+                    +-------------------------> evaluate_fit() <---------+
 ```
 
 The key alignment step is `teacher_score`: the source teacher is evaluated on
-the same target rows that will appear in the student's comparability sets.
-Optuna scores candidate hyperparameters by cross-validation inside the target
-training split. The target validation split is reserved for early stopping, and
-the target test split is used only once for final evaluation.
+the same fit rows that will appear in the student's comparability sets. Optuna
+scores candidate hyperparameters by cross-validation inside the fit cohort's
+training split. The fit-validation split is reserved for early stopping. The
+test cohort is not passed to the fit helper; it is used only in `evaluate_fit()`.
 
 The target-only baseline uses the target stream only. It runs the same stage-1
 Optuna search for neural-network and optimizer parameters, skips teacher
-scoring and ComponentKL stage 2, and evaluates once on the held-out test split.
+scoring and ComponentKL stage 2, and evaluates once on the external test
+cohort.
 
 ## Install
 
@@ -261,7 +260,9 @@ python scripts/run_teacher_student_simulation.py \
 
 The script prints selected neural-network hyperparameters, selected ComponentKL
 hyperparameters (`eta` and `temperature`), and held-out test metrics. If
-`--output-dir` is supplied, it also writes `metrics.json`.
+`--output-dir` is supplied, it writes `metrics.json`, `config.json`, and
+`summary.json`. See [scripts/README.md](scripts/README.md) for the full CLI
+flow, switch matrix, and additional command examples.
 
 Run an NCC version of the same workflow:
 
@@ -278,6 +279,19 @@ python scripts/run_teacher_student_simulation.py \
   --objective matched_ncc
 ```
 
+Run the same CLI with fixed hyperparameters instead of Optuna search:
+
+```bash
+python scripts/run_teacher_student_simulation.py \
+  --tuning fixed \
+  --workflow component_kl \
+  --objective matched_ncc \
+  --hidden-dim 32 \
+  --num-layers 2 \
+  --eta 2.0 \
+  --temperature 1.0
+```
+
 ## Training Workflows
 
 The public code supports two main student workflows:
@@ -288,6 +302,17 @@ The public code supports two main student workflows:
 
 The CLI is the shortest way to run the simulation examples. For custom search
 ranges, use the Python workflow helpers.
+
+| Hyperparameters | Teacher information | Public entry point | Teacher input |
+| --- | --- | --- | --- |
+| Fixed | No teacher | `StudentTrainer(..., transfer_method=None)` | None |
+| Fixed | Teacher-guided | `StudentTrainer(..., transfer_method=ComponentKL(...))` | `teacher_score`; `teacher_model` for `FineTune` |
+| Optuna search | No teacher | `fit_target_only_with_optuna_selection()` | None |
+| Optuna search | Teacher-guided | `fit_component_kl_with_optuna_selection()` | `teacher_score` |
+
+All four routes support NCC and matched NCC. Matched NCC additionally requires
+`match_values` during fitting and evaluation. The CLI exposes the same choice
+with `--tuning fixed|optuna` and `--workflow target_only|component_kl`.
 
 ### Target-Only With Fixed Parameters
 
@@ -326,8 +351,8 @@ For matched NCC, use `MatchedNCCObjective(...)` and pass `match_values=...` to
 
 Use `fit_target_only_with_optuna_selection()` when the target-only baseline
 should use the same split protocol as the distillation workflow: Optuna CV
-inside target train, target validation only for early stopping, and the target
-test split is kept untouched by the fit helper. Evaluate the stored test split
+inside the fit cohort's training split and fit-validation only for early
+stopping. The test cohort is not passed to the fit helper; evaluate it
 explicitly after model selection. The trained student model is stored at
 `student_fit.final_trainer.model`.
 
@@ -335,7 +360,7 @@ explicitly after model selection. The trained student model is stored at
 from compositedistill import (
     NCCObjective,
     NNHyperparameterSpace,
-    evaluate_fit_on_split,
+    evaluate_fit,
     fit_target_only_with_optuna_selection,
 )
 
@@ -350,9 +375,9 @@ nn_space = NNHyperparameterSpace(
 
 student_fit = fit_target_only_with_optuna_selection(
     NCCObjective(n_controls=8),
-    X,
-    event,
-    time,
+    X_fit,
+    event_fit,
+    time_fit,
     nn_space=nn_space,
     n_trials=20,
     n_cv_splits=3,
@@ -360,7 +385,7 @@ student_fit = fit_target_only_with_optuna_selection(
     early_stopping_patience=5,
     seed=2026,
 )
-test_metrics = evaluate_fit_on_split(student_fit, X, event, time)
+test_metrics = evaluate_fit(student_fit, X_test, event_test, time_test)
 
 print(student_fit.nn_hyperparameters)
 print(test_metrics)
@@ -370,7 +395,8 @@ The default NN search space is `hidden_dim=(16, 64)`, `num_layers=(1, 3)`,
 `dropout=(0.0, 0.3)`, `learning_rate=(1e-4, 1e-2)`,
 `weight_decay=(1e-6, 1e-2)`, and `batch_size` in `{8, 16, 32}`.
 For matched NCC, replace the objective with `MatchedNCCObjective(...)` and pass
-`match_values=match_values` to the fit helper and `evaluate_fit_on_split()`.
+`match_values=match_values_fit` to the fit helper and
+`match_values=match_values_test` to `evaluate_fit()`.
 
 ### ComponentKL With Fixed Parameters
 
@@ -419,7 +445,7 @@ metrics = trainer.evaluate(..., strata=match_values_test)
 Use `fit_component_kl_with_optuna_selection()` for the paper-style
 teacher-student workflow. Stage 1 tunes the student NN/optimizer parameters.
 Stage 2 fixes those NN parameters and tunes `eta` and `temperature`. The
-returned fit object contains the final fitted student; held-out test evaluation
+returned fit object contains the final fitted student; external test evaluation
 is an explicit follow-up step. The trained student model is stored at
 `student_fit.final_trainer.model`.
 
@@ -428,7 +454,7 @@ from compositedistill import (
     DistillationHyperparameterSpace,
     NCCObjective,
     NNHyperparameterSpace,
-    evaluate_fit_on_split,
+    evaluate_fit,
     fit_component_kl_with_optuna_selection,
 )
 
@@ -447,10 +473,10 @@ distill_space = DistillationHyperparameterSpace(
 
 student_fit = fit_component_kl_with_optuna_selection(
     NCCObjective(n_controls=8),
-    X,
-    event,
-    time,
-    teacher_score=teacher_score,
+    X_fit,
+    event_fit,
+    time_fit,
+    teacher_score=teacher_score_fit,
     nn_space=nn_space,
     distill_space=distill_space,
     nn_trials=20,
@@ -460,7 +486,7 @@ student_fit = fit_component_kl_with_optuna_selection(
     early_stopping_patience=5,
     seed=2026,
 )
-test_metrics = evaluate_fit_on_split(student_fit, X, event, time)
+test_metrics = evaluate_fit(student_fit, X_test, event_test, time_test)
 
 print(student_fit.nn_hyperparameters)
 print(student_fit.distillation_hyperparameters)
@@ -471,7 +497,20 @@ The default distillation search space is `eta=(0.0, 20.0)` and
 `temperature=(0.1, 10.0)`. Both teacher and student scores are divided by
 `temperature` before local normalization in the ComponentKL loss.
 For matched NCC, replace the objective with `MatchedNCCObjective(...)` and pass
-`match_values=match_values` to the fit helper and `evaluate_fit_on_split()`.
+`match_values=match_values_fit` to the fit helper and
+`match_values=match_values_test` to `evaluate_fit()`.
+
+## Evaluation Metrics
+
+`StudentTrainer.evaluate()` and `evaluate_fit()` report C-index and predictive
+deviance from risk scores. When `match_values` or `strata` are supplied, they
+also report stratified C-index and stratified predictive deviance.
+
+The paper also reports MeanAUC and IBS. The public metrics are non-stratified:
+they depend on the fitted risk score and survival outcome, not on matched NCC
+strata. Use `include_time_metrics=True` in Python or `--include-time-metrics`
+in the CLI to add `mean_auc` and `integrated_brier_score` to the reported
+metrics.
 
 ## Examples
 
@@ -495,6 +534,9 @@ with [examples/README.md](examples/README.md) for a short walkthrough.
 - [06 Optuna workflow](examples/06_matched_ncc_teacher_student_optuna.py):
   compact simulated teacher-student flow with two-stage Optuna tuning and
   held-out test metrics.
+- [07 Use precomputed teacher scores](examples/07_use_precomputed_teacher_scores.py):
+  bring-your-own-teacher workflow showing row-aligned teacher score arrays for
+  both fixed and Optuna ComponentKL training.
 
 ## Layout
 
@@ -507,7 +549,7 @@ src/compositedistill/
   models/               # Small MLP risk-score model
   evaluation/           # Lightweight survival and stratified metrics
   simulation/           # Simulated NCC and matched NCC data generators
-scripts/                # Reproducible simulation CLI
+scripts/                # Reproducible simulation CLI; see scripts/README.md
 examples/               # Small runnable examples
 tests/                  # Lightweight tests
 docs/                   # Method and release notes

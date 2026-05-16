@@ -102,7 +102,7 @@ This file tracks code-implementation and migration updates for the public `Compo
 
 - Installed `pytest` into the existing `syn` environment for local test validation.
 - Added `src/compositedistill/workflows/teacher_student.py` with public helper functions:
-  - deterministic train/validation/test split indices;
+  - deterministic train/validation fit split indices;
   - source-cohort teacher training.
 - Added tests for split determinism and source-teacher training.
 
@@ -156,7 +156,7 @@ This file tracks code-implementation and migration updates for the public `Compo
   - stage 2 fixes those NN hyperparameters and selects ComponentKL `eta` and
     `temperature` by Optuna CV;
   - the validation split is used for early stopping only;
-  - the test split is held out for final evaluation.
+  - external test data is evaluated outside the fit helper.
 - Extended `StudentTrainer.fit()` with validation-loss monitoring and early
   stopping.
 - Updated the teacher-student CLI to use the Optuna workflow directly.
@@ -164,19 +164,163 @@ This file tracks code-implementation and migration updates for the public `Compo
   teacher-student tuning path.
 - Added a lightweight Optuna workflow test.
 - Added `fit_target_only_with_optuna_selection()` and `--workflow target_only`
-  so the target-only baseline uses the same train-CV, validation-early-stop,
-  and held-out-test protocol as ComponentKL stage 1.
+  so the target-only baseline uses the same train-CV and
+  validation-early-stop protocol as ComponentKL stage 1.
 - Removed implicit test-set evaluation from the Python Optuna fit helpers.
   They now return a `*Fit` object with the fitted trainer and split indices;
   callers use
-  `evaluate_fit_on_split()` when they are ready to report held-out metrics.
+  `evaluate_fit()` on external test data when they are ready to report held-out
+  metrics.
 - Expanded `README.md` with explicit training recipes for:
   - target-only students with fixed NN/optimizer parameters;
   - target-only students with custom Optuna NN search ranges;
   - ComponentKL students with fixed `eta`, `temperature`, and NN parameters;
   - ComponentKL students with custom Optuna NN and distillation search ranges.
 
+### Fit/Evaluation API Cleanup
+
+- Renamed public workflow artifacts from generic `*Result` names to `*Fit`
+  names so the returned object is clearly a fitted model artifact, not an
+  evaluation result:
+  - `ComponentKLFit`;
+  - `TargetOnlyOptunaFit`;
+  - `OptunaComponentKLFit`;
+  - `SourceTeacherOptunaFit`.
+- Renamed `OptunaStageResult` to `OptunaStageSummary`.
+- Renamed `optuna_result_to_dict()` to `optuna_fit_to_dict()`.
+- Removed the previous `evaluate_fit_on_split()` API. It still implied that the
+  fit data contained a stored test split, which was misleading.
+- Added `evaluate_fit(fit, X_test, event_test, time_test, ...)` for explicit
+  evaluation on an externally held-out cohort.
+- Updated the Optuna fit helpers so their input data means "fit cohort" only:
+  the helpers split this cohort into train and validation for CV and early
+  stopping, and no longer accept or create a test split.
+- Updated `SplitIndices` and `make_train_validation_split()` to contain only
+  train/validation indices.
+- Updated the simulation CLI so `--test-fraction` is handled outside the fit
+  helper: the script first creates an external target fit/test split, passes
+  only the fit cohort to the tuning helpers, then calls `evaluate_fit()` once on
+  the held-out test cohort.
+- Updated `README.md`, `docs/method_overview.md`,
+  `docs/matched_ncc_story.md`, `examples/06_matched_ncc_teacher_student_optuna.py`,
+  and the workflow tests to reflect the fit-cohort/test-cohort separation.
+
+### Time-Dependent Metrics Pass
+
+- Added non-stratified paper-style survival metrics to
+  `src/compositedistill/evaluation/survival.py`:
+  - `time_dependent_auc()`;
+  - `mean_auc()`;
+  - `integrated_brier_score_from_risk()`.
+- Kept these metrics independent of matched strata. Matched workflows still use
+  the existing stratified C-index and stratified predictive deviance when
+  `match_values` are supplied.
+- Implemented IBS from a Cox-style risk score by estimating a Breslow baseline
+  survival curve, matching the original experiment utility pattern.
+- Exported the new metrics from `compositedistill.evaluation` and the top-level
+  package namespace.
+- Added lightweight evaluation tests for finite MeanAUC and IBS values.
+
+### Results Writer Pass
+
+- Added `src/compositedistill/utils/results.py` with `write_results()`.
+  - Writes `metrics.json` for reported metrics.
+  - Optionally writes `config.json` for run configuration.
+  - Optionally writes `summary.json` for selected hyperparameters, split sizes,
+    and other compact metadata.
+- Exported `write_results()` through `compositedistill.utils` and the top-level
+  package namespace.
+
+### Fixed-Hyperparameter CLI Pass
+
+- Extended `scripts/run_teacher_student_simulation.py` with `--tuning`:
+  - `--tuning optuna` preserves the existing Optuna teacher/student workflow;
+  - `--tuning fixed` trains with user-specified NN/optimizer parameters.
+- Added fixed-mode CLI options for `hidden_dim`, `num_layers`, `dropout`,
+  `learning_rate`, `weight_decay`, `batch_size`, `eta`, and `temperature`.
+- Kept teacher behavior explicit:
+  - `--workflow target_only` skips teacher training and teacher scores;
+  - `--workflow component_kl` trains a source teacher, scores target fit rows,
+    and trains a ComponentKL student.
+- For fixed student fits, split the target fit cohort into train/validation so
+  validation remains available for early stopping without using the external
+  test cohort.
+- Added optional CLI reporting for non-stratified MeanAUC and IBS through
+  `--include-time-metrics`.
+- Replaced direct CLI JSON writing with `write_results()`, producing
+  `metrics.json`, `config.json`, and `summary.json` under `--output-dir`.
+- Updated `StudentTrainer` loader construction so empty validation strata are
+  tolerated for small NCC smoke runs, while empty training components still
+  raise a clear error.
+
+### Precomputed Teacher-Score Example Pass
+
+- Added `examples/07_use_precomputed_teacher_scores.py`.
+  - Demonstrates a bring-your-own-teacher-score workflow.
+  - Keeps teacher scores as a target-table column and passes
+    `teacher_score_fit` in the same row order as `X_fit`.
+  - Shows both fixed ComponentKL training and Optuna ComponentKL tuning without
+    fitting a source teacher inside the example.
+- Updated `examples/README.md` and `README.md` to list the new example and
+  emphasize row alignment for precomputed teacher scores.
+
+### README Workflow Matrix Pass
+
+- Added a compact 2 x 2 workflow matrix to `README.md` for:
+  - fixed hyperparameters without teacher information;
+  - fixed hyperparameters with teacher information;
+  - Optuna hyperparameter search without teacher information;
+  - Optuna hyperparameter search with teacher information.
+- Kept the existing four detailed README recipes as the main usage examples and
+  used the matrix only as a navigation aid.
+- Documented CLI `--tuning fixed|optuna`, `--workflow target_only|component_kl`,
+  and the new `--include-time-metrics` option.
+- Updated the README output description for `--output-dir` to reflect
+  `metrics.json`, `config.json`, and `summary.json`.
+
+### Validation For This Pass
+
+- Verified with the existing `syn` environment:
+  - `/home/dengfy/anaconda3/envs/syn/bin/python -m compileall -q src examples scripts tests`
+  - `PYTHONPATH=src /home/dengfy/anaconda3/envs/syn/bin/python -m pytest -q tests`
+  - `PYTHONPATH=src /home/dengfy/anaconda3/envs/syn/bin/python scripts/run_teacher_student_simulation.py --tuning fixed --workflow target_only --objective ncc --n-target 120 --n-controls 2 --student-epochs 1 --batch-size 8 --output-dir /tmp/compositedistill-fixed-target`
+  - `PYTHONPATH=src /home/dengfy/anaconda3/envs/syn/bin/python scripts/run_teacher_student_simulation.py --tuning fixed --workflow component_kl --objective ncc --n-source 120 --n-target 120 --n-controls 2 --teacher-epochs 1 --student-epochs 1 --batch-size 8 --eta 1.5 --temperature 1.0 --include-time-metrics --output-dir /tmp/compositedistill-fixed-component`
+  - `PYTHONPATH=src /home/dengfy/anaconda3/envs/syn/bin/python scripts/run_teacher_student_simulation.py --tuning optuna --workflow target_only --objective ncc --n-target 120 --n-controls 2 --nn-trials 1 --cv-splits 2 --student-epochs 1 --early-stopping-patience 1 --output-dir /tmp/compositedistill-optuna-target`
+  - `PYTHONPATH=src /home/dengfy/anaconda3/envs/syn/bin/python scripts/run_teacher_student_simulation.py --tuning optuna --workflow component_kl --objective ncc --n-source 120 --n-target 120 --n-controls 2 --teacher-nn-trials 1 --nn-trials 1 --distill-trials 1 --cv-splits 2 --teacher-epochs 1 --student-epochs 1 --early-stopping-patience 1 --output-dir /tmp/compositedistill-optuna-component`
+  - `PYTHONPATH=src /home/dengfy/anaconda3/envs/syn/bin/python examples/07_use_precomputed_teacher_scores.py`
+- Final test result: `24 passed`.
+
+### Scripts Documentation Pass
+
+- Added `scripts/README.md`.
+  - Documents that scripts are simulation-only public entry points and do not
+    use OPTN data.
+  - Explains the full `run_teacher_student_simulation.py` flow from simulated
+    data generation through held-out test evaluation.
+  - Lists the `--workflow target_only|component_kl` and
+    `--tuning fixed|optuna` switch matrix.
+  - Provides command examples for NCC/matched NCC, target-only, fixed
+    ComponentKL, Optuna ComponentKL, time-dependent metrics, and JSON output.
+  - Explains that `run_ncc_simulation.py` and
+    `run_matched_ncc_simulation.py` are convenience wrappers over examples 00
+    and 01.
+- Linked `scripts/README.md` from the main README quick start and layout
+  sections.
+
+### Release Checklist Refresh
+
+- Updated `.codex/skills/survdistill-release/references/release-checklist.md`
+  to reflect the current `CompositeDistill/` release state.
+- Marked completed public-release scope, documentation, simulation, metrics,
+  `.gitignore`, and smoke-validation items.
+- Separated remaining work from paper-release-blocked items:
+  - final DOI/arXiv/PMLR/public URL;
+  - finalized `CITATION.cff`;
+  - README citation section;
+  - figure redistribution review.
+- Left license selection, clean install smoke, CI, and final pre-publish audit
+  as remaining non-paper-blocked tasks.
+
 ## Next Migration Targets
 
-- Add a compact results writer for simulation examples.
 - Finalize citation metadata and public paper link.

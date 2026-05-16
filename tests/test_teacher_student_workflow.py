@@ -7,20 +7,19 @@ from compositedistill.simulation import (
 )
 from compositedistill.workflows import (
     fit_source_teacher,
-    make_train_validation_test_split,
+    make_train_validation_split,
 )
 
 
-def test_make_train_validation_test_split_is_deterministic():
-    split_a = make_train_validation_test_split(20, seed=7)
-    split_b = make_train_validation_test_split(20, seed=7)
+def test_make_train_validation_split_is_deterministic():
+    split_a = make_train_validation_split(20, seed=7)
+    split_b = make_train_validation_split(20, seed=7)
 
     np.testing.assert_array_equal(split_a.train, split_b.train)
     np.testing.assert_array_equal(split_a.validation, split_b.validation)
-    np.testing.assert_array_equal(split_a.test, split_b.test)
+    assert not hasattr(split_a, "test")
     assert len(set(split_a.train) & set(split_a.validation)) == 0
-    assert len(set(split_a.train) & set(split_a.test)) == 0
-    assert len(split_a.train) + len(split_a.validation) + len(split_a.test) == 20
+    assert len(split_a.train) + len(split_a.validation) == 20
 
 
 def test_source_teacher_workflow_runs_for_ncc():

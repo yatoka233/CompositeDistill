@@ -21,6 +21,9 @@ Recommended reading order:
 - [06 Optuna workflow](06_matched_ncc_teacher_student_optuna.py):
   runs the teacher-student workflow with two-stage Optuna tuning: train a source
   teacher, score target rows, tune the student, and test.
+- [07 Precomputed teacher scores](07_use_precomputed_teacher_scores.py):
+  shows the bring-your-own-teacher path where teacher risk scores are already
+  available and must be row-aligned with the target fit table.
 
 The primary CLI uses the same paper-style two-stage Optuna flow by default.
 Use `--workflow target_only` to run the no-teacher baseline with the same
@@ -49,6 +52,8 @@ match_values = data[match_columns].to_numpy()
 For ComponentKL and MSE distillation, `teacher_score` must contain one teacher
 risk score per target row. In the smallest examples this is simulated directly;
 in the full workflow example it is produced by a source-cohort teacher model.
+When teacher scores are precomputed outside the package, keep them in the same
+row order as `X_fit`; example 07 shows this alignment explicitly.
 
 ## What To Look For
 

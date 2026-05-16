@@ -14,16 +14,8 @@ from compositedistill.workflows.student import StudentTrainer
 from compositedistill.workflows.teacher_student import (
     ComponentKLFit,
     SplitIndices,
-    make_train_validation_test_split,
+    make_train_validation_split,
 )
-
-
-@dataclass(frozen=True)
-class TrainValidationSplit:
-    """Row indices for a train/validation split used by teacher tuning."""
-
-    train: np.ndarray
-    validation: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -103,40 +95,10 @@ class TargetOnlyOptunaFit:
 class SourceTeacherOptunaFit:
     """Source teacher plus its stage-1 NN tuning summary."""
 
-    split_indices: TrainValidationSplit
+    split_indices: SplitIndices
     nn_hyperparameters: NNHyperparameters
     nn_stage: OptunaStageSummary
     teacher: StudentTrainer
-
-
-def make_train_validation_split(
-    n_samples: int,
-    *,
-    validation_fraction: float = 0.2,
-    seed: int = 42,
-    shuffle: bool = True,
-) -> TrainValidationSplit:
-    """Create deterministic train/validation indices without a test split."""
-
-    if n_samples < 2:
-        raise ValueError("n_samples must be at least 2.")
-    if not 0 < validation_fraction < 1:
-        raise ValueError("validation_fraction must be between 0 and 1.")
-
-    indices = np.arange(n_samples)
-    if shuffle:
-        rng = np.random.default_rng(seed)
-        indices = rng.permutation(indices)
-
-    n_validation = max(1, int(round(n_samples * validation_fraction)))
-    n_train = n_samples - n_validation
-    if n_train < 1:
-        raise ValueError("validation_fraction leaves no training rows.")
-
-    return TrainValidationSplit(
-        train=np.sort(indices[:n_train]),
-        validation=np.sort(indices[n_train:]),
-    )
 
 
 def fit_source_teacher_with_optuna(
@@ -230,7 +192,6 @@ def fit_target_only_with_optuna_selection(
     match_values: np.ndarray | None = None,
     split_indices: SplitIndices | None = None,
     validation_fraction: float = 0.2,
-    test_fraction: float = 0.2,
     validation_metric: str | None = None,
     n_trials: int = 10,
     n_cv_splits: int = 3,
@@ -243,9 +204,9 @@ def fit_target_only_with_optuna_selection(
     """Tune and fit a target-only student.
 
     This is the baseline analogue of ComponentKL stage 1: Optuna scores NN and
-    optimizer parameters by cross-validation inside the target training split.
-    The target validation split is used only for early stopping, and the test
-    split is returned for an explicit final evaluation by the caller.
+    optimizer parameters by cross-validation inside the fit cohort's training
+    split. The fit cohort's validation split is used only for early stopping.
+    Hold out test data before calling this function and evaluate it separately.
     """
 
     X = np.asarray(X, dtype=np.float32)
@@ -258,10 +219,9 @@ def fit_target_only_with_optuna_selection(
         if match_values.shape[0] != X.shape[0]:
             raise ValueError("match_values must have the same row count as X.")
 
-    splits = split_indices or make_train_validation_test_split(
+    splits = split_indices or make_train_validation_split(
         X.shape[0],
         validation_fraction=validation_fraction,
-        test_fraction=test_fraction,
         seed=seed,
     )
     metric_name = _metric_name(validation_metric, _take(match_values, splits.train))
@@ -318,7 +278,6 @@ def fit_component_kl_with_optuna_selection(
     match_values: np.ndarray | None = None,
     split_indices: SplitIndices | None = None,
     validation_fraction: float = 0.2,
-    test_fraction: float = 0.2,
     validation_metric: str | None = None,
     nn_trials: int = 10,
     distill_trials: int = 10,
@@ -332,10 +291,10 @@ def fit_component_kl_with_optuna_selection(
 ) -> OptunaComponentKLFit:
     """Run the paper-style two-stage Optuna tuning workflow.
 
-    Target rows are split into train/validation/test. Optuna scores each trial
-    by cross-validation inside the train split. The validation split is used only
-    as the early-stopping set for trial fits and the final fit. The test split is
-    returned for an explicit final evaluation by the caller.
+    Fit rows are split into train/validation. Optuna scores each trial by
+    cross-validation inside the train split. The validation split is used only
+    as the early-stopping set for trial fits and the final fit. Hold out test
+    data before calling this function and evaluate it separately.
     """
 
     X = np.asarray(X, dtype=np.float32)
@@ -349,10 +308,9 @@ def fit_component_kl_with_optuna_selection(
         if match_values.shape[0] != X.shape[0]:
             raise ValueError("match_values must have the same row count as X.")
 
-    splits = split_indices or make_train_validation_test_split(
+    splits = split_indices or make_train_validation_split(
         X.shape[0],
         validation_fraction=validation_fraction,
-        test_fraction=test_fraction,
         seed=seed,
     )
     metric_name = _metric_name(validation_metric, _take(match_values, splits.train))
@@ -430,24 +388,21 @@ def fit_component_kl_with_optuna_selection(
     )
 
 
-def evaluate_fit_on_split(
+def evaluate_fit(
     fit: ComponentKLFit | TargetOnlyOptunaFit,
     X: np.ndarray,
     event: np.ndarray,
     time: np.ndarray,
     *,
-    split: str = "test",
     match_values: np.ndarray | None = None,
+    include_time_metrics: bool = False,
 ) -> dict[str, float]:
-    """Evaluate a fitted workflow artifact on one stored target split.
+    """Evaluate a fitted student on an external dataset.
 
-    The Optuna fit helpers intentionally do not evaluate the held-out test set.
-    Call this function after model selection when you are ready to report final
+    The Optuna fit helpers intentionally see only the fit cohort. Pass an
+    external validation or test cohort here when you are ready to report
     metrics.
     """
-
-    if split not in {"train", "validation", "test"}:
-        raise ValueError("split must be one of: train, validation, test.")
 
     X = np.asarray(X, dtype=np.float32)
     event = np.asarray(event)
@@ -459,12 +414,12 @@ def evaluate_fit_on_split(
         if match_values.shape[0] != X.shape[0]:
             raise ValueError("match_values must have the same row count as X.")
 
-    indices = getattr(fit.split_indices, split)
     return fit.final_trainer.evaluate(
-        X[indices],
-        event[indices],
-        time[indices],
-        strata=_take(match_values, indices),
+        X,
+        event,
+        time,
+        strata=match_values,
+        include_time_metrics=include_time_metrics,
     )
 
 
@@ -761,7 +716,6 @@ def optuna_fit_to_dict(
         "split_indices": {
             "train": fit.split_indices.train.tolist(),
             "validation": fit.split_indices.validation.tolist(),
-            "test": fit.split_indices.test.tolist(),
         },
         "nn_hyperparameters": asdict(fit.nn_hyperparameters),
         "nn_stage": asdict(fit.nn_stage),

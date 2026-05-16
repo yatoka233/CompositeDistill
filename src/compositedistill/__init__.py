@@ -5,18 +5,24 @@ available as a supported special case and comparison objective.
 """
 
 from compositedistill.base_objectives import CoxObjective, MatchedNCCObjective, NCCObjective
+from compositedistill.evaluation import (
+    integrated_brier_score_from_risk,
+    mean_auc,
+    time_dependent_auc,
+)
 from compositedistill.models import RiskMLP
 from compositedistill.transfer_methods import ComponentKL, CoxKL, FineTune, MSEDistill
+from compositedistill.utils import write_results
 from compositedistill.workflows import (
     DistillationHyperparameterSpace,
     NNHyperparameterSpace,
     StudentTrainer,
-    evaluate_fit_on_split,
+    evaluate_fit,
     fit_component_kl_with_optuna_selection,
     fit_source_teacher,
     fit_source_teacher_with_optuna,
     fit_target_only_with_optuna_selection,
-    make_train_validation_test_split,
+    make_train_validation_split,
     optuna_fit_to_dict,
 )
 
@@ -29,11 +35,15 @@ __all__ = [
     "FineTune",
     "CoxKL",
     "RiskMLP",
+    "time_dependent_auc",
+    "mean_auc",
+    "integrated_brier_score_from_risk",
+    "write_results",
     "StudentTrainer",
     "NNHyperparameterSpace",
     "DistillationHyperparameterSpace",
-    "evaluate_fit_on_split",
-    "make_train_validation_test_split",
+    "evaluate_fit",
+    "make_train_validation_split",
     "fit_source_teacher",
     "fit_source_teacher_with_optuna",
     "fit_target_only_with_optuna_selection",
